@@ -1,5 +1,5 @@
 import express from "express";
-import { protect } from "../controllers/authController.js";
+import { protect } from "../middleware/authMiddleware.js";
 import { adminOnly } from "../middleware/adminMiddleware.js";
 import {
   getAdminOverview,

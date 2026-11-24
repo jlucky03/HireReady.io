@@ -1,21 +1,17 @@
-import express from 'express';
-import { firebaseLogin, protect } from '../controllers/authController.js';
+import express from "express";
+
+// Controller imports (business logic)
+import { firebaseLogin, getMe } from "../controllers/authController.js";
+
+// Middleware imports (auth guard)
+import { protect } from "../middleware/authMiddleware.js";
 
 const router = express.Router();
 
-router.post('/firebase-login', firebaseLogin);
+// POST /api/auth/firebase-login — Exchange Firebase ID token, upsert MongoDB user
+router.post("/firebase-login", firebaseLogin);
 
-router.get('/me', protect, (req, res) => {
-  res.status(200).json({
-    user: {
-      id: req.user._id,
-      name: req.user.name,
-      email: req.user.email,
-      photoURL: req.user.photoURL,
-      credits: req.user.credits,
-      role: req.user.role,
-    },
-  });
-});
+// GET /api/auth/me — Return authenticated user profile (requires valid Bearer token)
+router.get("/me", protect, getMe);
 
 export default router;

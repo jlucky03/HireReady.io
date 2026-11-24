@@ -130,7 +130,7 @@ Return ONLY valid JSON in this exact schema:
   const completion = await withTimeout(
     groq.chat.completions.create({
       messages: [{ role: "system", content: prompt }],
-      model: "llama-3.1-8b-instant",
+      model: process.env.GROQ_MODEL || "openai/gpt-oss-120b",
       response_format: { type: "json_object" },
     }),
     30000

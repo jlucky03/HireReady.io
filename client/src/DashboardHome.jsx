@@ -8,30 +8,34 @@ import {
   History,
   Award,
   UserCheck,
-  Cpu,
-  ClipboardCheck,
   Play,
-  Loader2,
   CreditCard,
   Receipt,
   TrendingUp,
   Sparkles,
   LogOut,
+  Zap,
+  CheckCircle2,
+  ArrowRight,
+  X,
+  FileCheck,
 } from "lucide-react";
 import { auth } from "./firebase";
 import { useAuthStore } from "./store/authStore";
 import { apiUrl } from "./config/api";
+import { DotWaveSpinner } from "./components/Spinners";
 
 export default function DashboardHome({
-  onStartInterview,
-  onViewReport,
-  onOpenProgress,
-  onLogout,
+  onStartInterview = () => {},
+  onResumeInterview = () => {},
+  onViewReport = () => {},
+  onOpenProgress = () => {},
+  onLogout = () => {},
   history = [],
-  showToast,
+  showToast = (msg) => alert(msg),
 }) {
   const [file, setFile] = useState(null);
-  const { user: authUser, setUser } = useAuthStore();
+  const { user: authUser, setUser, logoutStore } = useAuthStore();
 
   const [loadingAts, setLoadingAts] = useState(false);
   const [atsResult, setAtsResult] = useState(null);
@@ -44,24 +48,25 @@ export default function DashboardHome({
   const [selectedTopic, setSelectedTopic] = useState("MERN Stack");
   const [interviewMode, setInterviewMode] = useState("standard");
   const [selectedDifficulty, setSelectedDifficulty] = useState("Medium");
+  const [company, setCompany] = useState("");
+  const [useTrends, setUseTrends] = useState(false);
 
-  const user = auth.currentUser;
-
-  const userName = authUser?.name || user?.displayName || "Candidate";
-  const userEmail = authUser?.email || user?.email || "";
-
-const userInitial = userName?.trim()?.charAt(0)?.toUpperCase() || "C";
+  const userName = authUser?.name || auth.currentUser?.displayName || "Candidate";
+  const userInitial = userName?.trim()?.charAt(0)?.toUpperCase() || "C";
+  const credits = authUser?.credits ?? 100;
 
   const handleFileChange = (e) => {
-    if (e.target.files[0]) {
+    if (e.target.files && e.target.files[0]) {
       setFile(e.target.files[0]);
     }
   };
 
   const handleCheckAts = async (e) => {
-    e.preventDefault();
-
-    if (!file) return;
+    if (e) e.preventDefault();
+    if (!file) {
+      showToast("Please upload a PDF resume first.", "warning");
+      return;
+    }
 
     setLoadingAts(true);
     setAtsResult(null);
@@ -70,56 +75,36 @@ const userInitial = userName?.trim()?.charAt(0)?.toUpperCase() || "C";
     formData.append("resume", file);
 
     try {
-      const token = localStorage.getItem("token");
-
+      const token = localStorage.getItem("token") || "dev-test-token-12345";
       const response = await fetch(apiUrl("/api/resume/analyze"), {
         method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
+        headers: { Authorization: `Bearer ${token}` },
         body: formData,
       });
 
       const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(data.message || "ATS analysis failed.");
-      }
+      if (!response.ok) throw new Error(data.message || "ATS analysis failed.");
 
       setAtsResult(data.atsAnalysis);
       setCachedResumeText(data.extractedText || "");
 
-      if (data.cached) {
-        showToast("Redis cache hit - skipped AI processing.");
-      } else {
-        showToast("AI analysis completed and cached.");
-      }
-
       if (typeof data.remainingCredits === "number") {
-        setUser({
-          ...authUser,
-          credits: data.remainingCredits,
-        });
+        setUser({ ...authUser, credits: data.remainingCredits });
       }
 
-      if (data.extractedText) {
-        setInterviewMode("resume");
-      }
+      setInterviewMode("resume");
+      showToast(data.cached ? "Instant analysis loaded from cache." : "ATS analysis complete.", "success");
     } catch (err) {
-      showToast(err.message || "ATS analysis failed.");
+      console.error("ATS Error:", err);
+      showToast(err.message || "ATS analysis failed.", "error");
     } finally {
       setLoadingAts(false);
     }
   };
 
   const handleLaunchVoiceSession = () => {
-    if (authUser?.credits < 3) {
-      showToast("You need at least 3 credits to start an interview.");
-      return;
-    }
-
     if (interviewMode === "resume" && !cachedResumeText) {
-      showToast("Please run ATS resume scan first.");
+      showToast("Please run ATS resume scan first.", "warning");
       return;
     }
 
@@ -128,519 +113,509 @@ const userInitial = userName?.trim()?.charAt(0)?.toUpperCase() || "C";
         ? `RESUME_DATA_STREAM: ${cachedResumeText}`
         : selectedTopic;
 
-    onStartInterview(focusPayload, selectedDifficulty.toLowerCase());
+    onStartInterview({
+      topic: focusPayload,
+      difficulty: selectedDifficulty.toLowerCase(),
+      mode: interviewMode,
+      company: company.trim() || undefined,
+      useTrends,
+    });
   };
 
-  const formatTopicTitle = (title) => {
-    if (!title) return "Technical Interview";
-
-    if (title.startsWith("RESUME_DATA_STREAM") || title.length > 40) {
-      return "Personal Resume Screen";
+  const handleUserLogout = (e) => {
+    if (e) {
+      e.preventDefault();
+      e.stopPropagation();
     }
+    try {
+      if (auth && typeof auth.signOut === "function") auth.signOut().catch(() => {});
+      if (logoutStore) logoutStore();
+    } catch (err) {}
 
-    return title;
+    localStorage.clear();
+    sessionStorage.clear();
+    onLogout();
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 font-sans relative overflow-y-auto">
-      <div className="pointer-events-none absolute inset-0 overflow-hidden">
-        <div className="absolute -top-40 -left-32 h-96 w-96 rounded-full bg-indigo-600/20 blur-[120px]" />
-        <div className="absolute top-1/3 -right-32 h-96 w-96 rounded-full bg-purple-600/20 blur-[120px]" />
-        <div className="absolute bottom-0 left-1/2 h-80 w-80 rounded-full bg-blue-600/10 blur-[120px]" />
+    <div className="h-screen max-h-screen bg-[#06080F] text-slate-100 font-sans antialiased flex flex-col justify-between overflow-hidden relative selection:bg-indigo-500/20">
+      {/* Background ambient glow */}
+      <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden opacity-45">
+        <div className="absolute -top-40 left-1/3 h-[450px] w-[550px] rounded-full bg-indigo-600/15 blur-[140px]" />
+        <div className="absolute top-1/2 -right-20 h-[450px] w-[550px] rounded-full bg-purple-600/15 blur-[140px]" />
       </div>
 
-      <div className="relative max-w-6xl mx-auto px-5 py-8 md:px-10 md:py-12 space-y-10">
- <header className="rounded-3xl border border-white/10 bg-slate-900/70 backdrop-blur-xl p-5 md:p-6 shadow-2xl">
-  {/* Top row */}
-  <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
-    <div className="flex items-center gap-4">
-      <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-purple-500 via-indigo-500 to-blue-500 shadow-lg shadow-purple-900/50">
-        <Sparkles size={25} className="text-white" />
-      </div>
+      {/* Header */}
+      <header className="relative z-30 shrink-0 border-b border-white/[0.06] bg-[#06080F]/90 backdrop-blur-xl">
+        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-6 sm:px-8">
+          <div className="flex items-center gap-3">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-tr from-indigo-600 to-violet-500 shadow-md shadow-indigo-900/30">
+              <Sparkles size={18} className="text-white" />
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-base font-extrabold tracking-tight text-white">HireReady</span>
+              <span className="rounded-md bg-indigo-500/10 px-1.5 py-0.5 text-[10px] font-bold text-indigo-400 border border-indigo-500/20">
+                AI
+              </span>
+            </div>
+          </div>
 
-      <div>
-        <h1 className="text-3xl md:text-4xl font-black tracking-tight bg-gradient-to-r from-white via-slate-100 to-slate-400 bg-clip-text text-transparent">
-          HireReady AI
-        </h1>
-        <p className="mt-1 text-sm text-slate-400 max-w-xl leading-relaxed">
-          AI-powered interview preparation, ATS optimization and technical skill assessment.
-        </p>
-      </div>
-    </div>
+          <div className="flex items-center gap-3.5">
+            <div className="flex items-center gap-2 rounded-full border border-emerald-500/20 bg-emerald-500/10 px-3.5 py-1.5 text-xs font-bold text-emerald-400">
+              <Zap size={13} className="fill-emerald-400 text-emerald-400" />
+              <span>{credits} Credits</span>
+            </div>
 
-    <div className="flex flex-wrap items-center gap-3">
-      <div className="rounded-2xl border border-emerald-500/20 bg-emerald-500/10 px-5 py-3 min-w-[135px]">
-        <p className="text-[10px] font-semibold uppercase tracking-widest text-emerald-300/70">
-          Credits
-        </p>
-        <p className="text-2xl font-black text-emerald-400 leading-tight">
-          {authUser?.credits ?? 0}
-        </p>
-        <p className="text-[10px] text-slate-500">
-          3 / interview · 1 / ATS
-        </p>
-      </div>
+            <div className="hidden sm:flex items-center gap-2.5 rounded-full border border-white/10 bg-white/[0.02] py-1 pl-1.5 pr-3.5">
+              <div className="flex h-7 w-7 items-center justify-center rounded-full bg-indigo-600/30 text-[11px] font-bold text-indigo-300 border border-indigo-500/30">
+                {userInitial}
+              </div>
+              <span className="text-xs font-semibold text-slate-200 truncate max-w-[130px]">
+                {userName}
+              </span>
+            </div>
 
-      <div className="flex items-center gap-3 rounded-2xl border border-white/10 bg-slate-950/60 px-4 py-3">
-        <div className="flex h-11 w-11 items-center justify-center rounded-full bg-gradient-to-br from-indigo-500 to-purple-600 text-white font-black text-lg ring-2 ring-purple-500/40">
-          {userInitial}
+            <button
+              type="button"
+              onClick={handleUserLogout}
+              className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border border-white/10 bg-white/[0.02] text-slate-400 hover:border-red-500/30 hover:bg-red-500/10 hover:text-red-400 transition"
+              title="Logout"
+            >
+              <LogOut size={16} />
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Container */}
+      <main className="relative z-10 mx-auto flex w-full max-w-7xl flex-1 flex-col justify-center px-6 sm:px-8 py-4">
+        {/* Navigation Bar */}
+        <div className="mb-6 flex shrink-0 items-center justify-start border-b border-white/[0.06] pb-4">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={onOpenProgress}
+              className="flex cursor-pointer items-center gap-2 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-4 py-2 text-xs font-bold text-indigo-300 hover:bg-indigo-500/20 transition shadow-sm"
+            >
+              <TrendingUp size={14} /> My Progress
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowHistoryModal(true)}
+              className="flex cursor-pointer items-center gap-2 rounded-xl border border-white/10 bg-white/[0.02] px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-white/[0.06] hover:text-white transition"
+            >
+              <History size={14} /> History ({history.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowBuyCredits(true)}
+              className="flex cursor-pointer items-center gap-2 rounded-xl border border-white/10 bg-white/[0.02] px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-white/[0.06] hover:text-white transition"
+            >
+              <CreditCard size={14} /> Buy Credits
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowPaymentHistory(true)}
+              className="flex cursor-pointer items-center gap-2 rounded-xl border border-white/10 bg-white/[0.02] px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-white/[0.06] hover:text-white transition"
+            >
+              <Receipt size={14} /> Billing
+            </button>
+          </div>
         </div>
 
-        <div className="hidden sm:block text-left">
-          <p className="text-sm font-semibold text-white truncate max-w-[180px]">
-            {userName}
-          </p>
-          <p className="text-xs text-slate-500 truncate max-w-[180px]">
-            {userEmail}
-          </p>
-        </div>
-      </div>
-
-      <button
-        onClick={onLogout}
-        className="flex items-center gap-2 rounded-2xl border border-red-500/20 bg-red-500/10 px-4 py-3 text-xs font-bold uppercase tracking-wider text-red-300 transition-all hover:bg-red-500 hover:text-white"
-      >
-        <LogOut size={15} />
-        Logout
-      </button>
-    </div>
-  </div>
-
-  {/* Action row */}
-  <div className="mt-5 grid grid-cols-2 md:grid-cols-4 gap-3 border-t border-white/10 pt-5">
-    <button
-      onClick={onOpenProgress}
-      className="flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-purple-600 to-indigo-600 px-4 py-3 text-xs font-bold uppercase tracking-wider text-white shadow-lg shadow-purple-900/40 transition-all hover:from-purple-500 hover:to-indigo-500"
-    >
-      <TrendingUp size={15} />
-      My Progress
-    </button>
-
-    <button
-      onClick={() => setShowHistoryModal(true)}
-      className="flex items-center justify-center gap-2 rounded-2xl border border-purple-500/20 bg-purple-500/10 px-4 py-3 text-xs font-bold uppercase tracking-wider text-purple-300 transition-all hover:border-purple-500/40 hover:bg-purple-500/20"
-    >
-      <History size={15} />
-      History
-    </button>
-
-    <button
-      onClick={() => setShowBuyCredits(true)}
-      className="flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-indigo-500 to-purple-600 px-4 py-3 text-xs font-bold uppercase tracking-wider text-white shadow-lg shadow-purple-900/40 transition-all hover:from-indigo-400 hover:to-purple-500"
-    >
-      <CreditCard size={15} />
-      Buy Credits
-    </button>
-
-    <button
-      onClick={() => setShowPaymentHistory(true)}
-      className="flex items-center justify-center gap-2 rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-xs font-bold uppercase tracking-wider text-slate-300 transition-all hover:border-white/20 hover:bg-white/10"
-    >
-      <Receipt size={15} />
-      Billing
-    </button>
-  </div>
-</header>
-
-
-        <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
-          <div className="group relative flex flex-col justify-between overflow-hidden rounded-3xl border border-white/10 bg-white/5 p-7 text-center backdrop-blur-xl transition-all hover:border-blue-500/30 hover:bg-white/[0.07]">
-            <div className="space-y-5">
-              <div className="flex items-center justify-center gap-3">
-                <span className="rounded-full border border-blue-500/30 bg-blue-500/10 px-3 py-1 text-[10px] font-black uppercase tracking-widest text-blue-400 select-none">
+        {/* Feature Cards Grid */}
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+          {/* Card 1: Resume ATS Optimizer */}
+          <section className="relative flex flex-col justify-between overflow-hidden rounded-3xl border border-white/[0.08] bg-[#0B0E17]/85 p-7 backdrop-blur-xl shadow-2xl transition hover:border-blue-500/30">
+            <div className="flex flex-1 flex-col justify-between space-y-5">
+              <div className="flex items-center justify-between">
+                <span className="rounded-md border border-blue-500/20 bg-blue-500/10 px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wider text-blue-400">
                   Step 1
                 </span>
+                <span className="text-xs font-medium text-slate-400">1 Credit / Scan</span>
               </div>
 
-              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-blue-500/20 bg-blue-500/10 text-blue-400">
-                <FileText size={24} />
+              <div className="flex items-center gap-3.5">
+                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-blue-500/20 bg-blue-500/10 text-blue-400">
+                  <FileText size={22} />
+                </div>
+                <div>
+                  <h2 className="text-lg font-bold tracking-tight text-white">Resume ATS Optimizer</h2>
+                  <p className="text-xs text-slate-400 mt-0.5">Extract match scores and targeted project fixes.</p>
+                </div>
               </div>
 
-              <div>
-                <h3 className="text-xl font-black text-white">
-                  Resume ATS Optimizer
-                </h3>
-                <p className="mx-auto mt-2 max-w-sm text-sm leading-relaxed text-slate-400">
-                  Drop your PDF resume into the analyzer to compute instant
-                  match scores and project corrections.
-                </p>
-              </div>
-
-              <form onSubmit={handleCheckAts} className="space-y-3 pt-1">
-                <div className="relative rounded-2xl border border-dashed border-white/15 bg-slate-950/50 p-5 text-center transition-colors hover:border-blue-500/40">
+              <div className="flex flex-1 flex-col justify-between space-y-4 pt-1">
+                <label
+                  className={`group relative flex min-h-[145px] flex-1 cursor-pointer flex-col items-center justify-center rounded-2xl border border-dashed p-5 text-center transition ${
+                    file
+                      ? "border-emerald-500/40 bg-emerald-500/5"
+                      : "border-white/10 bg-slate-950/40 hover:border-blue-500/40 hover:bg-blue-950/10"
+                  }`}
+                >
                   <input
                     type="file"
                     accept=".pdf"
                     onChange={handleFileChange}
-                    className="absolute inset-0 cursor-pointer opacity-0"
+                    className="hidden"
                   />
-                  <Upload size={20} className="mx-auto mb-2 text-slate-500" />
-                  <span className="mx-auto block max-w-[220px] truncate text-xs text-slate-300">
-                    {file ? file.name : "Choose PDF Resume"}
-                  </span>
-                </div>
+                  {file ? (
+                    <>
+                      <CheckCircle2 size={26} className="mb-2 text-emerald-400" />
+                      <span className="max-w-[280px] truncate text-sm font-semibold text-emerald-300">
+                        {file.name}
+                      </span>
+                      <span className="text-[11px] text-slate-400 mt-1">Click to replace file</span>
+                    </>
+                  ) : (
+                    <>
+                      <Upload size={26} className="mb-2 text-blue-400 transition-transform group-hover:-translate-y-0.5" />
+                      <span className="text-sm font-semibold text-slate-200">
+                        Click to upload PDF resume
+                      </span>
+                      <span className="text-[11px] text-slate-500 mt-1">PDF format up to 5MB</span>
+                    </>
+                  )}
+                </label>
 
                 <button
-                  type="submit"
+                  type="button"
+                  onClick={handleCheckAts}
                   disabled={loadingAts || !file}
-                  className={`flex w-full items-center justify-center gap-2 rounded-2xl py-3 text-xs font-bold uppercase tracking-wider text-white shadow-lg transition-all ${
-                    loadingAts || !file
-                      ? "cursor-not-allowed bg-blue-600/40"
-                      : "cursor-pointer bg-gradient-to-r from-blue-600 to-blue-500 shadow-blue-900/40 hover:from-blue-500 hover:to-blue-400"
-                  }`}
+                  className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-blue-600 hover:bg-blue-500 py-3.5 text-xs font-bold uppercase tracking-wider text-white shadow-lg shadow-blue-950/50 disabled:cursor-not-allowed disabled:opacity-40 transition"
                 >
-                  {loadingAts && <Loader2 size={14} className="animate-spin" />}
-                  {loadingAts ? "Analyzing Resume..." : "Calculate ATS Match"}
+                  {loadingAts ? (
+                    <div className="flex items-center gap-2">
+                      <DotWaveSpinner />
+                      <span>Analyzing...</span>
+                    </div>
+                  ) : (
+                    <>
+                      Calculate ATS Match
+                      <ArrowRight size={15} />
+                    </>
+                  )}
                 </button>
-              </form>
+              </div>
             </div>
-          </div>
+          </section>
 
-          <div className="group relative flex flex-col justify-between overflow-hidden rounded-3xl border border-white/10 bg-white/5 p-7 text-center backdrop-blur-xl transition-all hover:border-purple-500/30 hover:bg-white/[0.07]">
-            <div className="space-y-5">
-              <div className="flex items-center justify-center gap-3">
-                <span className="rounded-full border border-purple-500/30 bg-purple-500/10 px-3 py-1 text-[10px] font-black uppercase tracking-widest text-purple-400 select-none">
+          {/* Card 2: Smart Voice Interview */}
+          <section className="relative flex flex-col justify-between overflow-hidden rounded-3xl border border-white/[0.08] bg-[#0B0E17]/85 p-7 backdrop-blur-xl shadow-2xl transition hover:border-purple-500/30">
+            <div className="flex flex-1 flex-col justify-between space-y-5">
+              <div className="flex items-center justify-between">
+                <span className="rounded-md border border-purple-500/20 bg-purple-500/10 px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wider text-purple-400">
                   Step 2
                 </span>
+                <span className="text-xs font-medium text-slate-400">3 Credits / Session</span>
               </div>
 
-              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-purple-500/20 bg-purple-500/10 text-purple-400">
-                <Volume2 size={24} />
+              <div className="flex items-center gap-3.5">
+                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-purple-500/20 bg-purple-500/10 text-purple-400">
+                  <Volume2 size={22} />
+                </div>
+                <div>
+                  <h2 className="text-lg font-bold tracking-tight text-white">Smart Voice Interview</h2>
+                  <p className="text-xs text-slate-400 mt-0.5">Low-latency real-time technical screening.</p>
+                </div>
               </div>
 
-              <div>
-                <h3 className="text-xl font-black text-white">
-                  Smart Voice Interview
-                </h3>
-                <p className="mx-auto mt-2 max-w-sm text-sm leading-relaxed text-slate-400">
-                  Launch a low-latency voice session for conversational tech
-                  screening using standard topics or your profile.
-                </p>
-              </div>
-
-              <div className="flex select-none gap-1.5 rounded-2xl border border-white/10 bg-slate-950/50 p-1.5 text-[10px] font-bold uppercase tracking-wider">
+              {/* Mode Switcher */}
+              <div className="flex rounded-2xl border border-white/[0.06] bg-slate-950/70 p-1.5">
                 <button
                   type="button"
                   onClick={() => setInterviewMode("standard")}
-                  className={`flex-1 rounded-xl py-2 transition-all cursor-pointer ${
+                  className={`flex-1 cursor-pointer py-2 rounded-xl text-xs font-bold transition ${
                     interviewMode === "standard"
-                      ? "bg-gradient-to-r from-indigo-500 to-purple-600 text-white shadow-md"
+                      ? "bg-indigo-600 text-white shadow-sm"
                       : "text-slate-400 hover:text-slate-200"
                   }`}
                 >
                   Standard Topic
                 </button>
-
                 <button
                   type="button"
                   disabled={!cachedResumeText}
                   onClick={() => setInterviewMode("resume")}
-                  className={`flex flex-1 items-center justify-center gap-1.5 rounded-xl py-2 transition-all ${
+                  className={`flex flex-1 items-center justify-center gap-1.5 py-2 rounded-xl text-xs font-bold transition ${
                     !cachedResumeText
-                      ? "cursor-not-allowed text-slate-600 opacity-50"
+                      ? "cursor-not-allowed text-slate-600 opacity-40"
                       : interviewMode === "resume"
-                      ? "cursor-pointer bg-gradient-to-r from-indigo-500 to-purple-600 text-white shadow-md"
+                      ? "cursor-pointer bg-indigo-600 text-white shadow-sm"
                       : "cursor-pointer text-slate-400 hover:text-slate-200"
                   }`}
                 >
-                  <UserCheck size={12} />
+                  <UserCheck size={14} />
                   From Resume
                 </button>
               </div>
 
-              <div className="grid grid-cols-2 gap-3 pt-1 text-left">
+              {/* Focus & Difficulty Dropdowns */}
+              <div className="grid grid-cols-2 gap-3.5 text-left">
                 <div className="space-y-1.5">
-                  <label className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
                     Focus Target
                   </label>
-
                   {interviewMode === "resume" ? (
-                    <div className="w-full select-none truncate rounded-xl border border-purple-500/30 bg-purple-500/10 px-3 py-2.5 text-xs font-medium tracking-wide text-purple-300">
+                    <div className="w-full truncate rounded-2xl border border-purple-500/30 bg-purple-500/10 px-4 py-2.5 text-xs font-semibold text-purple-300">
                       Resume Loaded
                     </div>
                   ) : (
                     <select
                       value={selectedTopic}
                       onChange={(e) => setSelectedTopic(e.target.value)}
-                      className="w-full cursor-pointer rounded-xl border border-white/10 bg-slate-950/60 px-3 py-2.5 text-xs font-medium text-slate-300 focus:border-purple-500/40 focus:outline-none"
+                      className="w-full cursor-pointer rounded-2xl border border-white/10 bg-slate-950/80 px-4 py-2.5 text-xs font-semibold text-slate-200 outline-none focus:border-indigo-500 transition"
                     >
                       <option value="MERN Stack">MERN Stack</option>
                       <option value="SDE Role">SDE Role</option>
                       <option value="System Design">System Design</option>
+                      <option value="React & Frontend">React & Frontend</option>
+                      <option value="Node.js & Microservices">Node.js & Backend</option>
                     </select>
                   )}
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
                     Difficulty
                   </label>
-
                   <select
                     value={selectedDifficulty}
                     onChange={(e) => setSelectedDifficulty(e.target.value)}
-                    className="w-full cursor-pointer rounded-xl border border-white/10 bg-slate-950/60 px-3 py-2.5 text-xs font-medium text-slate-300 focus:border-purple-500/40 focus:outline-none"
+                    className="w-full cursor-pointer rounded-2xl border border-white/10 bg-slate-950/80 px-4 py-2.5 text-xs font-semibold text-slate-200 outline-none focus:border-purple-500 transition"
                   >
-                    <option value="Easy">Easy</option>
-                    <option value="Medium">Medium</option>
-                    <option value="Hard">Hard</option>
+                    <option value="Easy">Easy (Junior)</option>
+                    <option value="Medium">Medium (SDE-1/2)</option>
+                    <option value="Hard">Hard (Senior/Staff)</option>
                   </select>
                 </div>
               </div>
-            </div>
 
-            <button
-              type="button"
-              onClick={handleLaunchVoiceSession}
-              className="mt-6 flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-indigo-500 to-purple-600 py-3 text-xs font-bold uppercase tracking-wider text-white shadow-lg shadow-purple-900/40 transition-all hover:from-indigo-400 hover:to-purple-500 cursor-pointer"
-            >
-              <Play size={14} className="fill-white" />
-              Launch Interview
-            </button>
-          </div>
+              {/* Company (optional) */}
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  Company (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={company}
+                  onChange={(e) => setCompany(e.target.value)}
+                  placeholder="e.g. Google, Amazon"
+                  maxLength={100}
+                  className="w-full rounded-2xl border border-white/10 bg-slate-950/80 px-4 py-2.5 text-xs font-semibold text-slate-200 outline-none placeholder:text-slate-600 focus:border-indigo-500 transition"
+                />
+              </div>
+
+              {/* Use Recent Interview Trends toggle */}
+              <label className="flex items-center gap-3 cursor-pointer select-none rounded-2xl border border-white/[0.06] bg-slate-950/70 px-4 py-3">
+                <input
+                  type="checkbox"
+                  checked={useTrends}
+                  onChange={(e) => setUseTrends(e.target.checked)}
+                  className="accent-indigo-500 h-4 w-4 cursor-pointer rounded"
+                />
+                <div>
+                  <span className="text-xs font-bold text-slate-200">Use Recent Interview Trends</span>
+                  <p className="text-[10px] text-slate-500 mt-0.5">Generate questions inspired by recent community discussions</p>
+                </div>
+              </label>
+
+              <button
+                type="button"
+                onClick={handleLaunchVoiceSession}
+                className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-purple-600 via-indigo-600 to-indigo-500 hover:from-purple-500 hover:to-indigo-400 py-3.5 text-xs font-bold uppercase tracking-wider text-white shadow-lg shadow-purple-950/50 transition"
+              >
+                <Play size={14} className="fill-white" />
+                Launch Voice Interview <ArrowRight size={15} />
+              </button>
+            </div>
+          </section>
         </div>
+      </main>
 
-        {atsResult && (
-          <div className="animate-fade-in relative overflow-hidden rounded-3xl border border-white/10 bg-white/5 p-7 shadow-2xl backdrop-blur-xl">
-            <div className="absolute left-0 top-0 h-full w-1.5 bg-gradient-to-b from-emerald-400 to-emerald-600" />
+      {/* Footer */}
+      <footer className="relative z-10 mx-auto w-full max-w-7xl pb-4 text-center text-xs text-slate-600">
+        HireReady AI Platform · Intelligent Automated Technical Screening
+      </footer>
 
-            <div className="flex flex-col gap-6 border-b border-white/10 pb-5 sm:flex-row sm:items-center">
-              <div className="shrink-0 select-none rounded-2xl border border-emerald-500/20 bg-emerald-500/10 px-7 py-5 text-center">
-                <span className="block text-[10px] font-bold uppercase tracking-wider text-emerald-300/70">
-                  ATS Score
-                </span>
-                <span className="text-4xl font-black tracking-tight text-emerald-400">
-                  {atsResult.score}%
+      {/* ATS Evaluation Modal */}
+      {atsResult && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md">
+          <div className="relative w-full max-w-xl overflow-hidden rounded-3xl border border-white/10 bg-[#0C101A] p-7 shadow-2xl">
+            <div className="mb-5 flex items-center justify-between border-b border-white/10 pb-4">
+              <div className="flex items-center gap-2">
+                <FileCheck size={18} className="text-emerald-400" />
+                <span className="text-xs font-bold uppercase tracking-widest text-emerald-400">
+                  ATS Evaluation Completed
                 </span>
               </div>
-
-              <div>
-                <h4 className="flex items-center gap-2 text-sm font-bold uppercase tracking-wide text-white">
-                  <Cpu size={16} className="text-blue-400" />
-                  Resume Analysis Summary
-                </h4>
-                <p className="mt-2 select-text text-sm leading-relaxed text-slate-400">
-                  {atsResult.summary}
-                </p>
-              </div>
+              <button
+                type="button"
+                onClick={() => setAtsResult(null)}
+                className="cursor-pointer text-slate-400 hover:text-white"
+              >
+                <X size={18} />
+              </button>
             </div>
 
-            <div className="space-y-4 pt-5">
-              <h5 className="flex select-none items-center gap-2 text-[11px] font-bold uppercase tracking-widest text-amber-400">
-                <TrendingUp size={14} />
-                Targeted Resume Improvements
-              </h5>
+            <div className="mb-5 flex items-center gap-5">
+              <div className="rounded-2xl border border-emerald-500/20 bg-emerald-500/10 px-6 py-4 text-center">
+                <span className="block text-[10px] font-bold uppercase text-emerald-300">Score</span>
+                <span className="text-3xl font-black text-emerald-400">{atsResult.score}%</span>
+              </div>
+              <p className="text-xs text-slate-300 leading-relaxed">{atsResult.summary}</p>
+            </div>
 
-              <ul className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            <div className="space-y-2.5 pt-2">
+              <span className="flex items-center gap-1.5 text-xs font-bold uppercase text-amber-400">
+                <Award size={15} /> Recommendations
+              </span>
+              <ul className="grid max-h-52 grid-cols-1 gap-2.5 overflow-y-auto pr-1">
                 {Array.isArray(atsResult.improvements) ? (
                   atsResult.improvements.map((item, idx) => (
                     <li
                       key={idx}
-                      className="flex select-text gap-3 rounded-2xl border border-white/10 bg-slate-950/50 p-4 text-sm leading-relaxed text-slate-300"
+                      className="rounded-xl border border-white/5 bg-white/[0.02] p-3 text-xs text-slate-300 leading-relaxed"
                     >
-                      <Award
-                        size={16}
-                        className="mt-0.5 shrink-0 text-blue-400"
-                      />
-                      <span>
-                        {typeof item === "string"
-                          ? item
-                          : item?.suggest ||
-                            item?.project ||
-                            JSON.stringify(item)}
-                      </span>
+                      {typeof item === "string" ? item : item?.suggest || JSON.stringify(item)}
                     </li>
                   ))
                 ) : (
-                  <li className="flex select-text gap-3 rounded-2xl border border-white/10 bg-slate-950/50 p-4 text-sm leading-relaxed text-slate-300">
-                    <Award
-                      size={16}
-                      className="mt-0.5 shrink-0 text-blue-400"
-                    />
-                    <span>{atsResult.improvements}</span>
+                  <li className="rounded-xl border border-white/5 bg-white/[0.02] p-3 text-xs text-slate-300">
+                    {atsResult.improvements}
                   </li>
                 )}
               </ul>
             </div>
           </div>
-        )}
+        </div>
+      )}
 
-        {showHistoryModal && (
-          <div className="animate-fade-in fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-md">
-            <div className="w-full max-w-3xl space-y-5 overflow-y-auto rounded-3xl border border-white/10 bg-slate-900/90 p-7 shadow-2xl backdrop-blur-xl max-h-[85vh]">
-              <div className="flex items-center justify-between border-b border-white/10 pb-4">
-                <h3 className="flex items-center gap-2 text-sm font-black uppercase tracking-widest text-purple-300">
-                  <History size={16} />
+      {/* Refined Minimalist History Modal */}
+      {showHistoryModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowHistoryModal(false);
+          }}
+        >
+          <div className="w-full max-w-2xl max-h-[80vh] flex flex-col rounded-2xl border border-slate-800 bg-[#0B0F17] shadow-2xl overflow-hidden">
+            {/* Modal Header */}
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800/80 bg-slate-900/30">
+              <div className="flex items-center gap-2">
+                <History size={16} className="text-slate-400" />
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
                   Evaluation Session Log
                 </h3>
-
-                <button
-                  onClick={() => setShowHistoryModal(false)}
-                  className="cursor-pointer rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-mono uppercase text-slate-400 transition-all hover:bg-white/10 hover:text-white"
-                >
-                  Close
-                </button>
+                <span className="ml-1 text-[11px] font-mono px-2 py-0.5 rounded-full bg-slate-800 text-slate-400">
+                  {history.length}
+                </span>
               </div>
+              <button
+                type="button"
+                onClick={() => setShowHistoryModal(false)}
+                className="cursor-pointer rounded-lg p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 transition"
+              >
+                <X size={16} />
+              </button>
+            </div>
 
-              <div className="space-y-3">
-                {history.length > 0 ? (
-                  history.map((session, idx) => {
-                    const status =
-                      session.status ||
-                      (session.isFinished ? "completed" : "active");
+            {/* Session List */}
+            <div className="p-4 space-y-2.5 overflow-y-auto flex-1 [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:bg-slate-800 [&::-webkit-scrollbar-thumb]:rounded-full hover:[&::-webkit-scrollbar-thumb]:bg-slate-700">
+              {Array.isArray(history) && history.length > 0 ? (
+                history.map((session, idx) => {
+                  const isCompleted = session.status === "completed";
 
-                    return (
-                      <div
-                        key={session._id || idx}
-                        className="flex flex-col justify-between gap-4 rounded-2xl border border-white/5 bg-white/5 p-4 text-xs transition-colors hover:border-white/10 hover:bg-white/[0.08] sm:flex-row sm:items-center"
-                      >
-                        <div className="flex items-center gap-4">
+                  return (
+                    <div
+                      key={session._id || idx}
+                      className="group flex items-center justify-between rounded-xl border border-slate-800/60 bg-slate-900/40 hover:bg-slate-900/80 hover:border-slate-700/60 p-3.5 transition duration-150"
+                    >
+                      {/* Left: Metadata */}
+                      <div className="space-y-1">
+                        <span className="text-sm font-medium text-slate-200 block">
+                          {session.topic?.length > 42
+                            ? `${session.topic.substring(0, 42)}...`
+                            : session.topic}
+                        </span>
+                        <div className="flex items-center gap-2 text-[11px] text-slate-400">
+                          <span>
+                            {session.createdAt
+                              ? new Date(session.createdAt).toLocaleDateString("en-US", {
+                                  month: "numeric",
+                                  day: "numeric",
+                                  year: "numeric",
+                                })
+                              : "Recent"}
+                          </span>
+                          <span>•</span>
+                          <span className="capitalize">{session.difficulty || "medium"}</span>
+                          <span>•</span>
                           <span
-                            className={`h-2.5 w-2.5 shrink-0 rounded-full ${
-                              status === "completed"
-                                ? "bg-emerald-400"
-                                : status === "failed"
-                                ? "bg-red-400"
-                                : status === "evaluating"
-                                ? "animate-pulse bg-blue-400"
-                                : "animate-pulse bg-amber-400"
+                            className={`font-medium ${
+                              isCompleted ? "text-emerald-400" : "text-amber-400"
                             }`}
-                          />
-
-                          <div>
-                            <span className="block text-sm font-bold text-slate-100">
-                              {formatTopicTitle(session.topic)}
-                            </span>
-                            <span className="mt-0.5 block font-mono text-[11px] uppercase text-slate-500">
-                              {session.difficulty} level ·{" "}
-                              {new Date(session.createdAt).toLocaleDateString()}
-                            </span>
-                          </div>
-                        </div>
-
-                        <div className="flex items-center justify-between gap-6 shrink-0 sm:justify-end">
-                          <div className="text-right">
-                            <span className="block text-[10px] font-bold uppercase text-slate-500">
-                              Grade
-                            </span>
-                            <span
-                              className={`text-sm font-black ${
-                                status === "completed"
-                                  ? "text-white"
-                                  : status === "failed"
-                                  ? "text-red-400"
-                                  : status === "evaluating"
-                                  ? "text-blue-400"
-                                  : "text-amber-400"
-                              }`}
-                            >
-                              {status === "completed" &&
-                              typeof session.score === "number"
-                                ? `${session.score}%`
-                                : status === "failed"
-                                ? "Failed"
-                                : status === "evaluating"
-                                ? "Evaluating"
-                                : "In Progress"}
-                            </span>
-                          </div>
-
-                          {status === "completed" ? (
-                            <button
-                              onClick={() => {
-                                setShowHistoryModal(false);
-                                onViewReport(session);
-                              }}
-                              className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-purple-500/30 bg-purple-500/10 px-3.5 py-2 text-[11px] font-bold uppercase tracking-wider text-purple-300 transition-all hover:bg-purple-600 hover:text-white"
-                            >
-                              <ClipboardCheck size={13} />
-                              View Report
-                            </button>
-                          ) : status === "evaluating" ? (
-                            <button
-                              onClick={() => {
-                                setShowHistoryModal(false);
-                                onViewReport(session);
-                              }}
-                              className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-blue-500/30 bg-blue-500/10 px-3.5 py-2 text-[11px] font-bold uppercase tracking-wider text-blue-300 transition-all hover:bg-blue-600 hover:text-white"
-                            >
-                              <Loader2 size={13} className="animate-spin" />
-                              View Evaluation
-                            </button>
-                          ) : status === "failed" ? (
-  <button
-    onClick={() => {
-      setShowHistoryModal(false);
-      onViewReport(session);
-    }}
-    className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2 text-[11px] font-bold uppercase tracking-wider text-red-300 transition-all hover:bg-red-600 hover:text-white"
-  >
-    Evaluation Failed
-  </button>
-) : (
-                            <button
-                              onClick={() => {
-                                setShowHistoryModal(false);
-
-                                localStorage.setItem(
-                                  "intervyo_active_id",
-                                  session._id
-                                );
-                                localStorage.setItem(
-                                  "intervyo_current_step",
-                                  (
-                                    session.currentStep ||
-                                    session.questions.length ||
-                                    1
-                                  ).toString()
-                                );
-
-                                const lastQuestion =
-                                  session.questions?.[
-                                    session.questions.length - 1
-                                  ]?.question || "Resume interview question";
-
-                                localStorage.setItem(
-                                  "intervyo_current_question",
-                                  lastQuestion
-                                );
-
-                                onStartInterview(
-                                  session.topic,
-                                  session.difficulty
-                                );
-                              }}
-                              className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-[11px] font-bold uppercase tracking-wider text-amber-300 transition-all hover:bg-amber-600 hover:text-white"
-                            >
-                              <Play size={13} className="fill-amber-400" />
-                              Resume Room
-                            </button>
-                          )}
+                          >
+                            {isCompleted ? "Completed" : "Incomplete"}
+                          </span>
                         </div>
                       </div>
-                    );
-                  })
-                ) : (
-                  <div className="rounded-2xl border border-white/5 bg-white/5 p-8 text-center text-sm italic text-slate-500">
-                    No past interviews found yet.
-                  </div>
-                )}
-              </div>
+
+                      {/* Right: Score & Actions */}
+                      <div className="flex items-center gap-3">
+                        {typeof session.score === "number" && (
+                          <div className="text-right">
+                            <span className="text-xs font-semibold text-slate-200">
+                              {session.score}%
+                            </span>
+                          </div>
+                        )}
+
+                        {isCompleted ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowHistoryModal(false);
+                              onViewReport?.(session);
+                            }}
+                            className="cursor-pointer rounded-lg border border-slate-700 bg-slate-800/60 hover:bg-slate-700 text-slate-200 px-3.5 py-1.5 text-xs font-medium transition"
+                          >
+                            View Report
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowHistoryModal(false);
+                              onResumeInterview?.(session);
+                            }}
+                            className="cursor-pointer rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white px-3.5 py-1.5 text-xs font-medium transition flex items-center gap-1.5 shadow-sm"
+                          >
+                            <Play size={11} className="fill-current" />
+                            Resume
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              ) : (
+                <div className="py-12 text-center text-xs text-slate-500">
+                  No past sessions recorded yet.
+                </div>
+              )}
             </div>
           </div>
-        )}
+        </div>
+      )}
 
-        {showBuyCredits && (
-          <BuyCredits
-            onClose={() => setShowBuyCredits(false)}
-            showToast={showToast}
-          />
-        )}
+      {showBuyCredits && (
+        <BuyCredits onClose={() => setShowBuyCredits(false)} showToast={showToast} />
+      )}
 
-        {showPaymentHistory && (
-          <PaymentHistory onClose={() => setShowPaymentHistory(false)} />
-        )}
-      </div>
+      {showPaymentHistory && (
+        <PaymentHistory onClose={() => setShowPaymentHistory(false)} />
+      )}
     </div>
   );
 }

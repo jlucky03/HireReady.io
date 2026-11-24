@@ -2,6 +2,7 @@ import { createClient } from "redis";
 
 const redisClient = createClient({
   url: process.env.REDIS_URL || "redis://localhost:6379",
+  protocol: 2,
   socket: {
     reconnectStrategy: false,
   },
@@ -12,7 +13,11 @@ redisClient.on("connect", () => {
 });
 
 redisClient.on("error", (err) => {
-  console.error("❌ Redis error:", err.message);
+  if (err.message?.includes("HELLO")) {
+    console.warn("⚠️ Redis running in legacy mode (RESP2). Server will fallback gracefully if Redis commands fail.");
+  } else {
+    console.warn("⚠️ Redis error:", err.message);
+  }
 });
 
 export const connectRedis = async () => {
@@ -21,7 +26,7 @@ export const connectRedis = async () => {
       await redisClient.connect();
     }
   } catch (err) {
-    console.error("Redis connection failed:", err.message);
+    console.warn("⚠️ Redis disabled or offline. Application running in fallback mode.");
   }
 };
 

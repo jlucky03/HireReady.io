@@ -11,25 +11,50 @@ export const useAuthStore = create((set) => ({
   setLoading: (loading) => set({ loading }),
 
   fetchMe: async (token) => {
-    const res = await fetch(apiUrl("/api/auth/me"), {
-      headers: {
-        Authorization: `Bearer ${token}`,
-      },
-    });
+    try {
+      set({ loading: true });
+      const authToken = token || localStorage.getItem("token");
 
-    const data = await res.json();
+      if (!authToken || authToken === "null" || authToken === "undefined") {
+        set({ user: null, loading: false });
+        return null;
+      }
 
-    if (res.ok) {
-      set({ user: data.user });
+      const res = await fetch(apiUrl("/api/auth/me"), {
+        method: "GET",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${authToken}`,
+        },
+      });
+
+      if (!res.ok) {
+        if (res.status === 401) {
+          localStorage.removeItem("token");
+        }
+        set({ user: null, loading: false });
+        return null;
+      }
+
+      const data = await res.json();
+      const fetchedUser = data.user || data;
+
+      set({ user: fetchedUser, loading: false });
+      return fetchedUser;
+    } catch (err) {
+      console.error("fetchMe error:", err);
+      set({ user: null, loading: false });
+      return null;
     }
-
-    return data.user;
   },
 
-  logoutStore: () =>
+  logoutStore: () => {
+    localStorage.clear();
+    sessionStorage.clear();
     set({
       user: null,
       firebaseUser: null,
       loading: false,
-    }),
+    });
+  },
 }));

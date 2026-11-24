@@ -3,6 +3,12 @@ import { useState, useEffect, useRef } from 'react';
 export function useVoiceInput(onTranscriptChange) {
   const [isListening, setIsListening] = useState(false);
   const recognitionRef = useRef(null);
+  const callbackRef = useRef(onTranscriptChange);
+
+  // Keep callback ref current without recreating the recognition engine
+  useEffect(() => {
+    callbackRef.current = onTranscriptChange;
+  }, [onTranscriptChange]);
 
   useEffect(() => {
     // Graceful check for cross-browser web speech recognition engines
@@ -20,7 +26,7 @@ export function useVoiceInput(onTranscriptChange) {
         currentTranscript += event.results[i][0].transcript;
       }
       if (currentTranscript) {
-        onTranscriptChange(currentTranscript);
+        callbackRef.current(currentTranscript);
       }
     };
 
@@ -34,7 +40,11 @@ export function useVoiceInput(onTranscriptChange) {
     };
 
     recognitionRef.current = recognition;
-  }, [onTranscriptChange]);
+
+    return () => {
+      try { recognition.stop(); } catch (_) { /* already stopped */ }
+    };
+  }, []); // Created once — callback changes are picked up via ref
 
   const toggleListening = () => {
     if (!recognitionRef.current) {

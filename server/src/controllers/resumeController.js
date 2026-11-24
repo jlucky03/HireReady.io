@@ -122,7 +122,41 @@ export const analyzeAtsResumeScore = async (req, res) => {
     if (!req.file || !req.file.buffer) {
       return res.status(400).json({ message: 'Missing parameters. Please provide a valid resume PDF file.' });
     }
-    const resumeRawText = await parsePdfText(new PDFParser(), req.file.buffer);
+
+
+    // Parse PDF robustly. If parsing fails due to malformed or unsupported PDF
+    // structure, return a clear 400 error to the client so the UI can show
+    // a helpful message instead of a generic 500.
+    let resumeRawText;
+    try {
+      resumeRawText = await parsePdfText(new PDFParser(), req.file.buffer);
+    } catch (parseErr) {
+      console.error('PDF parsing failed:', parseErr?.message || parseErr);
+
+      // Attempt a tolerant fallback: try to heuristically extract text from
+      // the raw PDF buffer by matching parentheses-delimited text tokens.
+      try {
+        const rawBuf = req.file.buffer.toString('latin1');
+        const matches = [...rawBuf.matchAll(/\(([^)]+)\)/g)].map((m) => m[1]);
+        const heuristic = matches.join(' ').replace(/\s+/g, ' ').trim();
+
+        if (heuristic && heuristic.length > 20) {
+          resumeRawText = heuristic;
+          console.warn('PDF parse fallback used - heuristic extraction length:', resumeRawText.length);
+        } else {
+          return res.status(400).json({
+            message:
+              'Uploaded PDF is malformed or unreadable. Please upload a different PDF (text-based, not a scanned image).',
+          });
+        }
+      } catch (fallbackErr) {
+        console.error('PDF fallback extraction failed:', fallbackErr?.message || fallbackErr);
+        return res.status(400).json({
+          message:
+            'Uploaded PDF is malformed or unreadable. Please upload a different PDF (text-based, not a scanned image).',
+        });
+      }
+    }
 
     if (!resumeRawText || !resumeRawText.trim()) {
       return res.status(400).json({ message: 'Unable to read file contents. The uploaded PDF may be empty or image-only.' });
@@ -209,7 +243,7 @@ Target Schema:
     const groq = getGroqClient();
     const chatCompletion = await groq.chat.completions.create({
       messages: [{ role: 'system', content: prompt }],
-      model: 'llama-3.1-8b-instant',
+      model: process.env.GROQ_MODEL || 'openai/gpt-oss-120b',
       response_format: { type: 'json_object' }
     });
 

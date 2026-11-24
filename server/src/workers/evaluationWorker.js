@@ -164,7 +164,7 @@ Return ONLY valid JSON in this exact schema:
   const completion = await withTimeout(
     groq.chat.completions.create({
       messages: [{ role: "system", content: prompt }],
-      model: "llama-3.1-8b-instant",
+      model: process.env.GROQ_MODEL || "openai/gpt-oss-120b",
       response_format: { type: "json_object" },
     }),
     30000
@@ -218,7 +218,8 @@ const startWorker = async () => {
     const channel = getRabbitChannel();
 
     if (!channel) {
-      throw new Error("RabbitMQ channel unavailable");
+      console.warn("⚠️ RabbitMQ channel unavailable. Worker is running in standby mode. Start RabbitMQ or docker-compose to process queue jobs.");
+      return;
     }
 
     console.log("👷 Evaluation worker waiting for jobs...");

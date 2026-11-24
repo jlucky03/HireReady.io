@@ -1,206 +1,272 @@
-import { useState, useEffect } from "react";
-import { onAuthStateChanged, signOut } from "firebase/auth";
-import { auth } from "./firebase";
-import { useAuthStore } from "./store/authStore";
-import AdminDashboard from "./AdminDashboard";
-import AuthPage from "./AuthPage";
+import { useState, useEffect, useCallback } from "react";
 import DashboardHome from "./DashboardHome";
+import AdminDashboard from "./AdminDashboard";
 import InterviewRoom from "./InterviewRoom";
 import EvaluationReport from "./EvaluationReport";
-import CorporateGap from "./CorporateGap";
 import ProgressAnalytics from "./ProgressAnalytics";
+import AuthPage from "./AuthPage";
+import { useAuthStore } from "./store/authStore";
+import { auth } from "./firebase";
+import { onAuthStateChanged, signOut } from "firebase/auth";
 import { apiUrl } from "./config/api";
+import { AiSpinner } from "./components/Spinners";
+
+const ADMIN_EMAILS = [
+  "sanodiyalucky@gmail.com",
+  "admin@teampulse.com",
+];
 
 export default function App() {
-  const [toast, setToast] = useState("");
-
-  const showToast = (msg) => {
-    setToast(msg);
-    setTimeout(() => setToast(""), 3000);
-  };
-
-  const {
-  firebaseUser,
-  user: authUser,
-  setFirebaseUser,
-  loading,
-  setLoading,
-  logoutStore,
-  fetchMe,
-} = useAuthStore();
-
-  const [activeView, setActiveView] = useState(() => {
-    if (localStorage.getItem("intervyo_active_id")) return "voice_room";
-    return "dashboard";
+  const [currentView, setCurrentView] = useState("dashboard"); // 'dashboard' | 'admin' | 'interview' | 'report' | 'progress'
+  const [interviewSession, setInterviewSession] = useState(null);
+  const [interviewConfig, setInterviewConfig] = useState({
+    topic: "MERN Stack",
+    difficulty: "medium",
+    sessionId: null,
+    resumedSession: null,
   });
+  const [sessionHistory, setSessionHistory] = useState([]);
 
-  const [sessionTopic, setSessionTopic] = useState(
-    () => localStorage.getItem("intervyo_active_topic") || ""
-  );
+  const { user, fetchMe, logoutStore, loading } = useAuthStore();
 
-  const [sessionDifficulty, setSessionDifficulty] = useState(
-    () => localStorage.getItem("intervyo_active_difficulty") || "medium"
-  );
+  const isAdmin =
+    user?.role === "admin" ||
+    ADMIN_EMAILS.includes(user?.email?.toLowerCase()) ||
+    ADMIN_EMAILS.includes(auth.currentUser?.email?.toLowerCase());
 
-  const [historyLogs, setHistoryLogs] = useState([]);
-  const [completedReportData, setCompletedReportData] = useState(null);
-
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (user) => {
-      setFirebaseUser(user);
-
-      if (user) {
-        try {
-          const token = await user.getIdToken();
-
-          await fetch(apiUrl("/api/auth/firebase-login"), {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Authorization: `Bearer ${token}`,
-            },
-            body: JSON.stringify({ token }),
-          });
-
-          localStorage.setItem("token", token);
-          await fetchMe(token);
-        } catch (err) {
-          console.error("Failed to sync Firebase login:", err);
-        }
-      } else {
-        localStorage.removeItem("token");
+  // Fetch full interview history from database
+  const fetchUserHistory = useCallback(async () => {
+    try {
+      let token = localStorage.getItem("token");
+      if (!token || token === "null" || token === "undefined") {
+        token = "dev-test-token-12345";
       }
 
-      setLoading(false);
-    });
-
-    return () => unsub();
-  }, []);
-
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/immutability
-    if (firebaseUser) fetchHistory();
-  }, [activeView, firebaseUser]);
-
-  useEffect(() => {
-    if (activeView === "voice_room") {
-      localStorage.setItem("intervyo_active_topic", sessionTopic);
-      localStorage.setItem("intervyo_active_difficulty", sessionDifficulty);
-    }
-  }, [activeView, sessionTopic, sessionDifficulty]);
-
-  async function fetchHistory() {
-    try {
-      const token = await auth.currentUser?.getIdToken();
-      if (!token) return;
-
-      const response = await fetch(apiUrl("/api/interviews/history"), {
+      const res = await fetch(apiUrl("/api/interviews/history"), {
         headers: { Authorization: `Bearer ${token}` },
       });
 
-      const data = await response.json();
+      if (!res.ok) return;
 
-      if (response.ok && Array.isArray(data)) {
-        setHistoryLogs(data);
+      const data = await res.json();
+      if (Array.isArray(data)) {
+        setSessionHistory(data);
+      } else if (Array.isArray(data?.history)) {
+        setSessionHistory(data.history);
+      } else if (Array.isArray(data?.interviews)) {
+        setSessionHistory(data.interviews);
       }
     } catch (err) {
-      console.error("Failed to sync history:", err);
+      console.warn("Failed to load interview history:", err);
     }
-  }
+  }, []);
 
-const handleLogout = async () => {
-  const confirmLogout = window.confirm("Are you sure you want to logout?");
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+      if (firebaseUser) {
+        try {
+          const token = await firebaseUser.getIdToken();
+          localStorage.setItem("token", token);
+          const userData = await fetchMe(token);
 
-  if (!confirmLogout) return;
+          if (
+            userData?.role === "admin" ||
+            ADMIN_EMAILS.includes(firebaseUser.email?.toLowerCase()) ||
+            ADMIN_EMAILS.includes(userData?.email?.toLowerCase())
+          ) {
+            setCurrentView("admin");
+          } else {
+            setCurrentView("dashboard");
+          }
 
-  await signOut(auth);
-  logoutStore();
-  localStorage.clear();
-  setActiveView("dashboard");
-};
+          fetchUserHistory();
+        } catch (e) {
+          console.error("Token fetch error:", e);
+          logoutStore();
+        }
+      } else {
+        const token = localStorage.getItem("token");
+        if (token && token !== "null" && token !== "undefined") {
+          const userData = await fetchMe(token);
+          if (
+            userData?.role === "admin" ||
+            ADMIN_EMAILS.includes(userData?.email?.toLowerCase())
+          ) {
+            setCurrentView("admin");
+          } else {
+            setCurrentView("dashboard");
+          }
+          fetchUserHistory();
+        } else {
+          logoutStore();
+        }
+      }
+    });
 
-  const startInterviewHandler = (topic, difficulty) => {
-    setSessionTopic(topic);
-    setSessionDifficulty(difficulty);
-    setActiveView("voice_room");
+    return () => unsubscribe();
+  }, [fetchMe, logoutStore, fetchUserHistory]);
+
+  const handleLogout = async () => {
+    try {
+      if (auth) await signOut(auth);
+    } catch (err) {
+      console.warn("SignOut issue:", err);
+    } finally {
+      logoutStore();
+      setSessionHistory([]);
+      setCurrentView("dashboard");
+      setInterviewSession(null);
+    }
   };
 
-  const handleDisplayEvaluationReport = (interviewData) => {
-    setCompletedReportData(interviewData);
-    setActiveView("evaluation");
+  const handleStartInterview = (configOrTopic, difficulty) => {
+    if (typeof configOrTopic === "object" && configOrTopic !== null) {
+      setInterviewConfig({
+        topic: configOrTopic.topic || "MERN Stack",
+        difficulty: configOrTopic.difficulty || "medium",
+        company: configOrTopic.company || "",
+        useTrends: configOrTopic.useTrends || false,
+        sessionId: null,
+        resumedSession: null,
+      });
+    } else {
+      setInterviewConfig({
+        topic: configOrTopic || "MERN Stack",
+        difficulty: difficulty || "medium",
+        company: "",
+        useTrends: false,
+        sessionId: null,
+        resumedSession: null,
+      });
+    }
+    setCurrentView("interview");
+  };
+
+  const handleResumeInterview = (session) => {
+    setInterviewConfig({
+      topic: session.topic,
+      difficulty: session.difficulty || "medium",
+      sessionId: session._id,
+      resumedSession: session,
+    });
+    setCurrentView("interview");
+  };
+
+  const handleViewReport = (session) => {
+    setInterviewSession(session);
+    setCurrentView("report");
+  };
+
+  const handleOpenProgress = () => {
+    setCurrentView("progress");
+  };
+
+  const showToast = (message, type = "info") => {
+    console.log(`[Toast ${type}]: ${message}`);
   };
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-[#0B0F19] text-white flex items-center justify-center">
-        Loading HireReady AI...
+      <div className="min-h-screen bg-[#06080F] text-slate-100 flex items-center justify-center">
+        <AiSpinner label="Loading HireReady AI..." size="lg" />
       </div>
     );
   }
 
-  if (!firebaseUser) return <AuthPage />;
+  const token = localStorage.getItem("token");
+  if (!user && (!token || token === "null" || token === "undefined")) {
+    return (
+      <AuthPage
+        onLoginSuccess={async () => {
+          const u = await fetchMe();
+          if (
+            u?.role === "admin" ||
+            ADMIN_EMAILS.includes(u?.email?.toLowerCase())
+          ) {
+            setCurrentView("admin");
+          } else {
+            setCurrentView("dashboard");
+          }
+          fetchUserHistory();
+        }}
+      />
+    );
+  }
 
-  if (authUser?.role === "admin") {
   return (
-    <div className="bg-[#0B0F19] min-h-screen text-gray-100">
-      <AdminDashboard onBack={handleLogout} />
-    </div>
-  );
-}
+    <div className="min-h-screen bg-[#06080F] text-slate-100 font-sans antialiased">
+      {currentView === "admin" && (
+        <AdminDashboard
+          user={user}
+          onLogout={handleLogout}
+          onSwitchToUser={() => setCurrentView("dashboard")}
+        />
+      )}
 
-  return (
-    <div className="bg-[#0B0F19] min-h-screen text-gray-100 selection:bg-purple-500/30">
-      {toast && (
-        <div
-          className="fixed top-6 left-1/2 -translate-x-1/2 z-50
-          bg-red-500/90 text-white px-6 py-3 rounded-xl
-          shadow-2xl border border-red-400 animate-pulse"
-        >
-          Warning: {toast}
+      {currentView === "dashboard" && (
+        <div className="relative">
+          {isAdmin && (
+            <div className="bg-indigo-600/20 border-b border-indigo-500/30 px-4 py-1.5 flex items-center justify-between text-xs text-indigo-300">
+              <span>Logged in as Admin ({user?.email})</span>
+              <button
+                type="button"
+                onClick={() => setCurrentView("admin")}
+                className="bg-indigo-600 hover:bg-indigo-500 text-white font-semibold px-2.5 py-0.5 rounded-md text-[11px] cursor-pointer"
+              >
+                Go to Admin Dashboard →
+              </button>
+            </div>
+          )}
+
+          <DashboardHome
+            user={user}
+            onStartInterview={handleStartInterview}
+            onResumeInterview={handleResumeInterview}
+            onViewReport={handleViewReport}
+            onOpenProgress={handleOpenProgress}
+            onLogout={handleLogout}
+            showToast={showToast}
+            history={sessionHistory}
+          />
         </div>
       )}
 
-      {activeView === "dashboard" && (
-        <DashboardHome
-          onStartInterview={startInterviewHandler}
-          onViewReport={handleDisplayEvaluationReport}
-          onOpenProgress={() => setActiveView("progress")}
-          onOpenAdmin={() => setActiveView("admin")}
-          onLogout={handleLogout}
-          history={historyLogs}
-          showToast={showToast}
-        />
-      )}
-
-      {activeView === "progress" && (
-        <ProgressAnalytics onBack={() => setActiveView("dashboard")} />
-      )}
-
-      {activeView === "admin" && (
-  <AdminDashboard onBack={() => setActiveView("dashboard")} />
-)}
-
-      {activeView === "voice_room" && (
+      {currentView === "interview" && (
         <InterviewRoom
-          topic={sessionTopic}
-          difficulty={sessionDifficulty}
-          onExit={() => setActiveView("dashboard")}
-          onFinished={handleDisplayEvaluationReport}
+          topic={interviewConfig.topic}
+          difficulty={interviewConfig.difficulty}
+          company={interviewConfig.company}
+          useTrends={interviewConfig.useTrends}
+          sessionId={interviewConfig.sessionId}
+          resumedSession={interviewConfig.resumedSession}
+          onExit={() => {
+            fetchUserHistory();
+            setCurrentView(isAdmin ? "admin" : "dashboard");
+          }}
+          onFinished={(sessionData) => {
+            setInterviewSession(sessionData);
+            fetchUserHistory();
+            setCurrentView("report");
+          }}
         />
       )}
 
-      {activeView === "evaluation" && (
+      {currentView === "report" && (
         <EvaluationReport
-          report={completedReportData}
-          onClose={() => setActiveView("dashboard")}
+          interview={interviewSession}
+          onBack={() => {
+            fetchUserHistory();
+            setCurrentView(isAdmin ? "admin" : "dashboard");
+          }}
         />
       )}
 
-      {activeView === "corporate_gap" && (
-        <CorporateGap
-          topic={sessionTopic}
-          difficulty={sessionDifficulty}
-          onBackToHome={() => setActiveView("dashboard")}
+      {currentView === "progress" && (
+        <ProgressAnalytics
+          onBack={() => {
+            fetchUserHistory();
+            setCurrentView(isAdmin ? "admin" : "dashboard");
+          }}
         />
       )}
     </div>

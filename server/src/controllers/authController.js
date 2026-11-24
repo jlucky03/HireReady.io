@@ -1,23 +1,28 @@
 import User from "../models/User.js";
 import adminAuth from "../config/firebaseAdmin.js";
 
+const ADMIN_EMAILS = [
+  "sanodiyalucky@gmail.com",
+  "sanodiyalockey@gmail.com",
+  ...(process.env.ADMIN_EMAILS
+    ? process.env.ADMIN_EMAILS.split(",").map((e) => e.trim().toLowerCase())
+    : []),
+].filter(Boolean);
+
 const getRoleFromEmail = (email) => {
-  const adminEmails = (process.env.ADMIN_EMAILS || "")
-    .split(",")
-    .map((email) => email.trim().toLowerCase())
-    .filter(Boolean);
-
   const userEmail = email?.toLowerCase();
-
-  return adminEmails.includes(userEmail) ? "admin" : "user";
+  return userEmail && ADMIN_EMAILS.includes(userEmail) ? "admin" : "user";
 };
 
+// @desc    Exchange Firebase ID Token & sync MongoDB user
+// @route   POST /api/auth/firebase-login
 export const firebaseLogin = async (req, res) => {
   try {
     const { token } = req.body;
 
     if (!token) {
       return res.status(400).json({
+        status: "fail",
         message: "Firebase token is required",
       });
     }
@@ -35,33 +40,24 @@ export const firebaseLogin = async (req, res) => {
 
     const role = getRoleFromEmail(email);
 
-    let user = await User.findOne({
-      $or: [{ firebaseUid: uid }, { email }],
-    });
+    // Atomic upsert updates the role to 'admin' whenever an admin email logs in
+    const user = await User.findOneAndUpdate(
+      { $or: [{ firebaseUid: uid }, { email }] },
+      {
+        $setOnInsert: { credits: 5 },
+        $set: {
+          firebaseUid: uid,
+          name,
+          email,
+          photoURL: picture,
+          authProvider: provider,
+          role,
+        },
+      },
+      { new: true, upsert: true, runValidators: true }
+    );
 
-    if (user) {
-      user.firebaseUid = user.firebaseUid || uid;
-      user.name = user.name || name;
-      user.email = user.email || email;
-      user.photoURL = picture || user.photoURL;
-      user.authProvider = provider;
-      user.credits = user.credits ?? 5;
-      user.role = role;
-
-      await user.save();
-    } else {
-      user = await User.create({
-        firebaseUid: uid,
-        name,
-        email,
-        photoURL: picture,
-        authProvider: provider,
-        credits: 5,
-        role,
-      });
-    }
-
-    res.status(200).json({
+    return res.status(200).json({
       status: "success",
       user: {
         id: user._id,
@@ -75,43 +71,34 @@ export const firebaseLogin = async (req, res) => {
     });
   } catch (err) {
     console.error("Firebase login error:", err.message);
-    res.status(401).json({
-      message: err.message,
+    return res.status(401).json({
+      status: "fail",
+      message: err.message || "Authentication failed",
     });
   }
 };
 
-export const protect = async (req, res, next) => {
+// @desc    Get currently authenticated user details
+// @route   GET /api/auth/me
+export const getMe = async (req, res) => {
   try {
-    let token;
-
-    if (req.headers.authorization?.startsWith("Bearer")) {
-      token = req.headers.authorization.split(" ")[1];
+    if (!req.user) {
+      return res.status(401).json({ status: "fail", message: "Not authenticated" });
     }
 
-    if (!token) {
-      return res.status(401).json({
-        message: "Access denied. Token missing.",
-      });
-    }
-
-    const decoded = await adminAuth.verifyIdToken(token);
-
-    const user = await User.findOne({
-      firebaseUid: decoded.uid,
+    return res.status(200).json({
+      status: "success",
+      user: {
+        id: req.user._id,
+        firebaseUid: req.user.firebaseUid,
+        name: req.user.name,
+        email: req.user.email,
+        photoURL: req.user.photoURL,
+        credits: req.user.credits,
+        role: req.user.role,
+      },
     });
-
-    if (!user) {
-      return res.status(401).json({
-        message: "User not found in database",
-      });
-    }
-
-    req.user = user;
-    next();
   } catch (err) {
-    res.status(401).json({
-      message: "Invalid or expired Firebase token",
-    });
+    return res.status(500).json({ status: "error", message: err.message });
   }
 };

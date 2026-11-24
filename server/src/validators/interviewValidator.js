@@ -17,6 +17,8 @@ export const startInterviewSchema = z.object({
   ),
 
     difficulty: z.enum(["easy", "medium", "hard"]),
+    company: z.string().trim().max(100).optional(),
+    useTrends: z.boolean().optional(),
   }),
 });
 
