@@ -4,9 +4,9 @@ HireReady is tested at three levels. Automated tests check the logic and the API
 
 | Level | What it proves | Count |
 |---|---|---|
-| Unit tests (server) | Pure rules are correct: scoring, memory, recommendations, adaptive decisions, learning loop, prompt building | 75 tests in 10 files |
-| Unit tests (client) | Display, speech-input and interview-conversation helpers | 18 tests in 3 files |
-| Integration tests | The real backend works end to end against a real MongoDB | 89 checks in 9 suites |
+| Unit tests (server) | Pure rules are correct: scoring, memory, recommendations, adaptive decisions, learning loop, prompt building, question history | 106 tests in 11 files |
+| Unit tests (client) | Display, speech-input, interview-conversation and live-conversation helpers | 25 tests in 4 files |
+| Integration tests | The real backend works end to end against a real MongoDB | 98 checks in 9 suites |
 | Visual checks | Every main screen renders correctly at desktop and phone width | Screenshots (manual) |
 | Experiments | Grading quality, recommendation effect, voice accuracy | Phase 19 |
 
