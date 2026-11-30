@@ -16,11 +16,18 @@ import resumeRoutes from './routes/resumeRoutes.js';
 import paymentRoutes from './routes/paymentRoutes.js';
 import healthRoutes from "./routes/healthRoutes.js";
 import adminRoutes from "./routes/adminRoutes.js";
+import prepRoutes from "./routes/prepRoutes.js";
 
 // Middleware
 import errorHandler from "./middleware/errorHandler.js";
 
 const app = express();
+
+// In production the API sits behind nginx (one proxy hop). Trusting exactly one hop
+// makes req.ip the real client IP, which per-IP rate limits depend on.
+if (process.env.NODE_ENV === "production") {
+  app.set("trust proxy", 1);
+}
 
 // 1. DYNAMIC ALLOWED ORIGINS CONFIGURATION
 const allowedOrigins = [
@@ -72,6 +79,7 @@ app.use('/api/resume', resumeRoutes);
 app.use('/api/payments', paymentRoutes);
 app.use("/api/health", healthRoutes);
 app.use("/api/admin", adminRoutes);
+app.use("/api/prep", prepRoutes);
 
 // Root System Status Route
 app.get('/', (req, res) => {

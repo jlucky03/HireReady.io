@@ -1,4 +1,9 @@
 node_modules
 npm-debug.log
 .env
+.env.*
 .git
+# Secrets are mounted at runtime (docker-compose), never baked into the image.
+firebase-service-account.json
+*.save
+test

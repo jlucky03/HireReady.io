@@ -1,34 +1,25 @@
-// client/src/components/Spinners.jsx
+// Loading indicators (light theme). Names kept so existing imports keep working.
 export function AiSpinner({ label = "Loading...", size = "md" }) {
   const sizeMap = {
-    sm: "h-5 w-5 border-2",
-    md: "h-9 w-9 border-2",
-    lg: "h-12 w-12 border-[3px]",
+    sm: "h-4 w-4 border-2",
+    md: "h-6 w-6 border-2",
+    lg: "h-8 w-8 border-[3px]",
   };
 
   return (
-    <div className="flex flex-col items-center justify-center gap-3">
-      <div className="relative flex items-center justify-center">
-        <div className="absolute h-full w-full rounded-full bg-indigo-500/20 blur-md animate-pulse" />
-        <div
-          className={`${sizeMap[size]} rounded-full border-slate-800 border-t-indigo-500 border-r-purple-500 animate-spin`}
-        />
-      </div>
-      {label && (
-        <span className="text-xs font-semibold tracking-wide text-slate-400">
-          {label}
-        </span>
-      )}
+    <div className="flex flex-col items-center justify-center gap-3" role="status">
+      <div className={`${sizeMap[size]} animate-spin rounded-full border-line border-t-brand`} />
+      {label && <span className="text-[13px] text-muted">{label}</span>}
     </div>
   );
 }
 
 export function DotWaveSpinner() {
   return (
-    <div className="flex items-center gap-1.5 py-1">
-      <span className="h-1.5 w-1.5 rounded-full bg-white animate-bounce [animation-delay:-0.3s]" />
-      <span className="h-1.5 w-1.5 rounded-full bg-indigo-300 animate-bounce [animation-delay:-0.15s]" />
-      <span className="h-1.5 w-1.5 rounded-full bg-white animate-bounce" />
+    <div className="flex items-center gap-1 py-1" role="status" aria-label="Working">
+      <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-current [animation-delay:-0.3s]" />
+      <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-current [animation-delay:-0.15s]" />
+      <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-current" />
     </div>
   );
 }

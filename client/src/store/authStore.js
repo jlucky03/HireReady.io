@@ -1,56 +1,81 @@
 import { create } from "zustand";
-import { apiUrl } from "../config/api";
+import { apiUrl, authFetch, getAuthToken } from "../config/api";
 
 export const useAuthStore = create((set) => ({
   user: null,
   firebaseUser: null,
   loading: true,
+  authError: "",
 
   setUser: (user) => set({ user }),
   setFirebaseUser: (firebaseUser) => set({ firebaseUser }),
   setLoading: (loading) => set({ loading }),
 
-  fetchMe: async (token) => {
+  /**
+   * After Firebase sign-in: create or update the user in our database and load
+   * their profile. This is what makes brand-new accounts usable.
+   */
+  syncUser: async () => {
+    set({ loading: true, authError: "" });
     try {
-      set({ loading: true });
-      const authToken = token || localStorage.getItem("token");
-
-      if (!authToken || authToken === "null" || authToken === "undefined") {
+      const token = await getAuthToken();
+      if (!token) {
         set({ user: null, loading: false });
         return null;
       }
 
-      const res = await fetch(apiUrl("/api/auth/me"), {
-        method: "GET",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${authToken}`,
-        },
+      const res = await fetch(apiUrl("/api/auth/firebase-login"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token }),
       });
+      const data = await res.json().catch(() => ({}));
 
-      if (!res.ok) {
-        if (res.status === 401) {
-          localStorage.removeItem("token");
-        }
-        set({ user: null, loading: false });
+      if (!res.ok || !data.user) {
+        set({
+          user: null,
+          loading: false,
+          authError: data.message || "Sign-in failed. Please try again.",
+        });
         return null;
       }
 
-      const data = await res.json();
-      const fetchedUser = data.user || data;
-
-      set({ user: fetchedUser, loading: false });
-      return fetchedUser;
+      set({ user: data.user, loading: false });
+      return data.user;
     } catch (err) {
-      console.error("fetchMe error:", err);
-      set({ user: null, loading: false });
+      console.error("syncUser error:", err);
+      set({
+        user: null,
+        loading: false,
+        authError: "Could not reach the server. Please check your connection and try again.",
+      });
       return null;
     }
   },
 
+  // Re-read the profile (e.g. credits) without showing the loading screen.
+  fetchMe: async () => {
+    try {
+      const res = await authFetch("/api/auth/me");
+      if (!res.ok) return null;
+      const data = await res.json();
+      const fetchedUser = data.user || data;
+      set({ user: fetchedUser });
+      return fetchedUser;
+    } catch (err) {
+      console.error("fetchMe error:", err);
+      return null;
+    }
+  },
+
+  // authError is kept on purpose: it explains to the user why they were signed out.
   logoutStore: () => {
-    localStorage.clear();
-    sessionStorage.clear();
+    try {
+      localStorage.clear();
+      sessionStorage.clear();
+    } catch {
+      // storage unavailable
+    }
     set({
       user: null,
       firebaseUser: null,

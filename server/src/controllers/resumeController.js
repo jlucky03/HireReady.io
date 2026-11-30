@@ -1,9 +1,12 @@
 import PDFParser from 'pdf2json';
-import Groq from 'groq-sdk';
 import crypto from "crypto";
+import { annotateCall, callLLM } from "../services/llmClient.js";
 import redisClient from "../config/redis.js";
 import ResumeAnalysis from "../models/ResumeAnalysis.js";
 import { logAction } from "../utils/auditLogger.js";
+import { CREDIT_COSTS, spendCredits } from "../services/credits.js";
+
+const NOT_ENOUGH_ATS_CREDITS_MESSAGE = `Not enough credits. An ATS scan requires ${CREDIT_COSTS.atsScan} credit.`;
 
 const getResumeHash = (text) => {
   return crypto.createHash("sha256").update(text).digest("hex");
@@ -16,17 +19,8 @@ const normalizeResumeText = (text) => {
     .toLowerCase();
 };
 
-let groqInstance = null;
-const getGroqClient = () => {
-  if (!groqInstance) {
-    const apiKey = process.env.GROQ_API_KEY;
-    if (!apiKey) {
-      throw new Error("CRITICAL CONFIGURATION ERROR: GROQ_API_KEY is missing from process.env.");
-    }
-    groqInstance = new Groq({ apiKey });
-  }
-  return groqInstance;
-};
+// Bump when the ATS prompt below changes (used in AI usage reports).
+const ATS_PROMPT_VERSION = "ats-v1";
 
 const safeDecode = (raw) => {
   if (typeof raw !== 'string') return '';
@@ -97,15 +91,6 @@ const parseAtsOutput = (rawContent) => {
   return JSON.parse(normalized);
 };
 
-const defaultAtsFallback = {
-  score: 70,
-  summary: 'Profile successfully extracted. Analysis finalized with layout fallback presets.',
-  improvements: [
-    'Quantify tech optimization entries by noting exact performance metrics or latency deltas.',
-    'Ensure scalable framework dependencies like Redis caching or Docker are clearly listed inside project summaries.'
-  ]
-};
-
 export const analyzeAtsResumeScore = async (req, res) => {
   const originalWarn = console.warn;
 
@@ -169,7 +154,7 @@ const cacheKey = `ats:${req.user._id}:${resumeHash}`;
 let cached = null;
 
 try {
-  if (redisClient?.isOpen) {
+  if (redisClient?.isReady) {
     cached = await redisClient.get(cacheKey);
   }
 } catch (err) {
@@ -211,11 +196,9 @@ return res.status(200).json({
   });
 }
 
-// Credit check only if not cached
-if (req.user.credits < 1) {
-  return res.status(402).json({
-    message: "Not enough credits. ATS scan requires 1 credit.",
-  });
+// Quick pre-check only (cached results are free). The race-safe charge happens after analysis.
+if (req.user.credits < CREDIT_COSTS.atsScan) {
+  return res.status(402).json({ message: NOT_ENOUGH_ATS_CREDITS_MESSAGE });
 }
 
     const prompt = `You are an elite, enterprise-grade Technical Recruiter and Automated ATS Resume Optimizer.
@@ -240,12 +223,22 @@ Target Schema:
   ]
 }`;
 
-    const groq = getGroqClient();
-    const chatCompletion = await groq.chat.completions.create({
-      messages: [{ role: 'system', content: prompt }],
-      model: process.env.GROQ_MODEL || 'openai/gpt-oss-120b',
-      response_format: { type: 'json_object' }
-    });
+    let chatCompletion;
+    let aiLogId;
+    try {
+      ({ completion: chatCompletion, logId: aiLogId } = await callLLM({
+        feature: "ats",
+        promptVersion: ATS_PROMPT_VERSION,
+        messages: [{ role: 'system', content: prompt }],
+        responseFormat: { type: 'json_object' },
+        context: { userId: req.user._id },
+      }));
+    } catch (llmErr) {
+      console.error('ATS analysis AI call failed:', llmErr.message);
+      return res.status(502).json({
+        message: "The AI service is temporarily unavailable. You have not been charged. Please try again.",
+      });
+    }
 
     const rawContent = String(chatCompletion?.choices?.[0]?.message?.content || '').trim();
     let aiOutput;
@@ -253,17 +246,22 @@ Target Schema:
     try {
       aiOutput = parseAtsOutput(rawContent);
     } catch (parseError) {
-      console.error('⚠️ JSON Parsing Failure on Groq payload.', parseError);
-      console.error('Raw response text was:', rawContent);
-      aiOutput = defaultAtsFallback;
+      // Never show an invented score; the user is not charged.
+      console.error('ATS analysis returned invalid JSON:', parseError.message);
+      annotateCall(aiLogId, { outcome: "invalid_output" });
+      return res.status(502).json({
+        message: "We couldn't analyse this resume right now. You have not been charged. Please try again.",
+      });
     }
 
-// Deduct 1 credit after successful analysis
-req.user.credits -= 1;
-await req.user.save();
+// Charge 1 credit atomically, only after a real analysis exists.
+const remainingCredits = await spendCredits(req.user._id, CREDIT_COSTS.atsScan);
+if (remainingCredits === null) {
+  return res.status(402).json({ message: NOT_ENOUGH_ATS_CREDITS_MESSAGE });
+}
 
 try {
-  if (redisClient?.isOpen) {
+  if (redisClient?.isReady) {
     await redisClient.setEx(
       cacheKey,
       60 * 60 * 24,
@@ -305,7 +303,7 @@ res.status(200).json({
   status: 'success',
   atsAnalysis: aiOutput,
   extractedText: resumeRawText,
-  remainingCredits: req.user.credits,
+  remainingCredits,
   cached: false
 });
   } catch (err) {

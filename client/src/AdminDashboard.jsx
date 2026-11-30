@@ -1,22 +1,41 @@
-import { useEffect, useState } from "react";
-import {
-  ShieldCheck,
-  Users,
-  CreditCard,
-  Activity,
-  AlertTriangle,
-  Database,
-  Server,
-  Radio,
-  ArrowLeft,
-  RefreshCcw,
-  Save,
-  LogOut,
-  User,
-} from "lucide-react";
-import { apiUrl } from "./config/api";
+import { useCallback, useEffect, useState } from "react";
+import { Activity, AlertTriangle, Database, LogOut, Radio, RefreshCcw, Save, Server, User } from "lucide-react";
+import { authFetch } from "./config/api";
 import { auth } from "./firebase";
 import { useAuthStore } from "./store/authStore";
+import { AiSpinner } from "./components/Spinners";
+import { Badge, Button, Card, EmptyState, PageTitle, StatTile, Wordmark } from "./components/ui";
+import { inputClass } from "./components/uiStyles";
+
+const buildCreditInputMap = (usersData) => {
+  const inputMap = {};
+  if (Array.isArray(usersData)) {
+    usersData.forEach((u) => {
+      inputMap[u._id] = u.credits;
+    });
+  }
+  return inputMap;
+};
+
+// All admin data in one round of requests. Throws if admin access is refused.
+const requestAdminData = async (search) => {
+  const [overviewRes, usersRes, failedRes, healthRes] = await Promise.all([
+    authFetch("/api/admin/overview"),
+    authFetch(`/api/admin/users?search=${encodeURIComponent(search)}`),
+    authFetch("/api/admin/failed-interviews"),
+    authFetch("/api/admin/health"),
+  ]);
+  const [overviewData, usersData, failedData, healthData] = await Promise.all([
+    overviewRes.json(),
+    usersRes.json(),
+    failedRes.json(),
+    healthRes.json(),
+  ]);
+  if (!overviewRes.ok) {
+    throw new Error(overviewData.message || "Admin access failed.");
+  }
+  return { overviewData, usersData, failedData, healthData };
+};
 
 export default function AdminDashboard({ onLogout, onBack, onSwitchToUser }) {
   const { logoutStore } = useAuthStore();
@@ -33,18 +52,17 @@ export default function AdminDashboard({ onLogout, onBack, onSwitchToUser }) {
   const [creditInputs, setCreditInputs] = useState({});
   const [error, setError] = useState("");
 
-  const getToken = () => localStorage.getItem("token") || "dev-test-token-12345";
 
   const handleLogoutClick = (e) => {
     if (e) {
       e.preventDefault();
       e.stopPropagation();
     }
-    console.log("👉 Admin Logout Triggered");
-
     try {
       if (auth?.signOut) auth.signOut().catch(() => {});
-    } catch (err) {}
+    } catch {
+      // Ignore sign-out errors; local state is cleared below.
+    }
 
     logoutStore();
     localStorage.clear();
@@ -58,45 +76,20 @@ export default function AdminDashboard({ onLogout, onBack, onSwitchToUser }) {
     }
   };
 
-  const buildCreditInputMap = (usersData) => {
-    const inputMap = {};
-    if (Array.isArray(usersData)) {
-      usersData.forEach((u) => {
-        inputMap[u._id] = u.credits;
-      });
-    }
-    return inputMap;
-  };
+  const applyAdminData = useCallback(({ overviewData, usersData, failedData, healthData }) => {
+    setOverview(overviewData);
+    setUsers(Array.isArray(usersData) ? usersData : []);
+    setFailedInterviews(Array.isArray(failedData) ? failedData : []);
+    setHealth(healthData);
+    setCreditInputs(buildCreditInputMap(usersData));
+  }, []);
 
+  // Refresh button: reload everything with the current search.
   const fetchAdminData = async () => {
     try {
       setLoading(true);
       setError("");
-
-      const token = getToken();
-      const headers = { Authorization: `Bearer ${token}` };
-
-      const [overviewRes, usersRes, failedRes, healthRes] = await Promise.all([
-        fetch(apiUrl("/api/admin/overview"), { headers }),
-        fetch(apiUrl(`/api/admin/users?search=${encodeURIComponent(search)}`), { headers }),
-        fetch(apiUrl("/api/admin/failed-interviews"), { headers }),
-        fetch(apiUrl("/api/admin/health"), { headers }),
-      ]);
-
-      const overviewData = await overviewRes.json();
-      const usersData = await usersRes.json();
-      const failedData = await failedRes.json();
-      const healthData = await healthRes.json();
-
-      if (!overviewRes.ok) {
-        throw new Error(overviewData.message || "Admin access failed.");
-      }
-
-      setOverview(overviewData);
-      setUsers(Array.isArray(usersData) ? usersData : []);
-      setFailedInterviews(Array.isArray(failedData) ? failedData : []);
-      setHealth(healthData);
-      setCreditInputs(buildCreditInputMap(usersData));
+      applyAdminData(await requestAdminData(search));
     } catch (err) {
       setError(err.message || "Failed to load admin dashboard.");
     } finally {
@@ -106,12 +99,10 @@ export default function AdminDashboard({ onLogout, onBack, onSwitchToUser }) {
 
   const fetchAdminLiveStatus = async () => {
     try {
-      const token = getToken();
-      const headers = { Authorization: `Bearer ${token}` };
 
       const [overviewRes, failedRes] = await Promise.all([
-        fetch(apiUrl("/api/admin/overview"), { headers }),
-        fetch(apiUrl("/api/admin/failed-interviews"), { headers }),
+        authFetch("/api/admin/overview"),
+        authFetch("/api/admin/failed-interviews"),
       ]);
 
       const overviewData = await overviewRes.json();
@@ -127,13 +118,8 @@ export default function AdminDashboard({ onLogout, onBack, onSwitchToUser }) {
   const searchUsers = async () => {
     try {
       setUsersLoading(true);
-      const token = getToken();
-      const headers = { Authorization: `Bearer ${token}` };
 
-      const usersRes = await fetch(
-        apiUrl(`/api/admin/users?search=${encodeURIComponent(search)}`),
-        { headers }
-      );
+      const usersRes = await authFetch(`/api/admin/users?search=${encodeURIComponent(search)}`);
       const usersData = await usersRes.json();
 
       if (!usersRes.ok) throw new Error(usersData.message || "Failed to search users.");
@@ -151,10 +137,8 @@ export default function AdminDashboard({ onLogout, onBack, onSwitchToUser }) {
     try {
       setSearch("");
       setUsersLoading(true);
-      const token = getToken();
-      const headers = { Authorization: `Bearer ${token}` };
 
-      const usersRes = await fetch(apiUrl("/api/admin/users"), { headers });
+      const usersRes = await authFetch("/api/admin/users");
       const usersData = await usersRes.json();
 
       if (!usersRes.ok) throw new Error(usersData.message || "Failed to reset users.");
@@ -170,12 +154,9 @@ export default function AdminDashboard({ onLogout, onBack, onSwitchToUser }) {
 
   const retryFailedEvaluation = async (interviewId) => {
     try {
-      const token = getToken();
-      const res = await fetch(
-        apiUrl(`/api/admin/failed-interviews/${interviewId}/retry`),
+      const res = await authFetch(`/api/admin/failed-interviews/${interviewId}/retry`,
         {
           method: "POST",
-          headers: { Authorization: `Bearer ${token}` },
         }
       );
 
@@ -198,14 +179,12 @@ export default function AdminDashboard({ onLogout, onBack, onSwitchToUser }) {
   const updateCredits = async (userId) => {
     try {
       setSavingUserId(userId);
-      const token = getToken();
       const credits = Number(creditInputs[userId]);
 
-      const res = await fetch(apiUrl(`/api/admin/users/${userId}/credits`), {
+      const res = await authFetch(`/api/admin/users/${userId}/credits`, {
         method: "PATCH",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({ credits }),
       });
@@ -223,9 +202,23 @@ export default function AdminDashboard({ onLogout, onBack, onSwitchToUser }) {
     }
   };
 
+  // First load (loading starts as true, so no state is set before the requests).
   useEffect(() => {
-    fetchAdminData();
-  }, []);
+    let cancelled = false;
+    requestAdminData("")
+      .then((data) => {
+        if (!cancelled) applyAdminData(data);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err.message || "Failed to load admin dashboard.");
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [applyAdminData]);
 
   useEffect(() => {
     if (!overview?.evaluatingInterviews) return;
@@ -248,296 +241,200 @@ export default function AdminDashboard({ onLogout, onBack, onSwitchToUser }) {
   ];
 
   const cards = [
-    { label: "Total Users", value: overview?.totalUsers ?? 0, icon: Users },
-    { label: "Total Interviews", value: overview?.totalInterviews ?? 0, icon: Activity },
-    { label: "Completed", value: overview?.completedInterviews ?? 0, icon: ShieldCheck },
-    { label: "Evaluating", value: overview?.evaluatingInterviews ?? 0, icon: RefreshCcw },
-    { label: "Failed", value: overview?.failedInterviews ?? 0, icon: AlertTriangle },
-    { label: "Revenue", value: formatRevenue(overview?.totalRevenue), icon: CreditCard },
+    { label: "Users", value: overview?.totalUsers ?? 0 },
+    { label: "Interviews", value: overview?.totalInterviews ?? 0 },
+    { label: "Completed", value: overview?.completedInterviews ?? 0 },
+    { label: "Scoring now", value: overview?.evaluatingInterviews ?? 0 },
+    { label: "Failed", value: overview?.failedInterviews ?? 0 },
+    { label: "Revenue", value: formatRevenue(overview?.totalRevenue) },
   ];
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center">
-        <div className="text-xs text-slate-400">Loading admin dashboard...</div>
+      <div className="flex min-h-screen items-center justify-center bg-canvas">
+        <AiSpinner label="Loading admin console…" />
       </div>
     );
   }
 
   if (error) {
     return (
-      <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-6">
-        <div className="max-w-lg w-full rounded-3xl border border-red-500/20 bg-red-500/10 p-8 text-center">
-          <AlertTriangle className="mx-auto text-red-400" size={42} />
-          <h1 className="mt-4 text-2xl font-black">Admin Access Failed</h1>
-          <p className="mt-3 text-sm text-red-200">{error}</p>
-          <button
-            type="button"
-            onClick={handleLogoutClick}
-            className="mt-6 rounded-2xl bg-white/10 px-5 py-3 text-xs font-bold uppercase text-white hover:bg-white/20 cursor-pointer"
-          >
-            Logout
-          </button>
+      <div className="flex min-h-screen items-center justify-center bg-canvas p-6">
+        <div className="w-full max-w-md rounded-xl border border-line bg-surface p-6 shadow-card">
+          <div className="flex items-center gap-2.5 text-bad">
+            <AlertTriangle size={20} />
+            <h1 className="font-display text-xl font-semibold text-ink">Admin access failed</h1>
+          </div>
+          <p className="mt-3 text-sm text-ink-2">{error}</p>
+          <div className="mt-5 flex gap-2">
+            {onSwitchToUser && (
+              <Button variant="secondary" onClick={onSwitchToUser}>
+                Candidate view
+              </Button>
+            )}
+            <Button variant="danger" onClick={handleLogoutClick}>
+              Sign out
+            </Button>
+          </div>
         </div>
       </div>
     );
   }
 
-  return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 p-5 md:p-10">
-      <div className="mx-auto max-w-7xl space-y-8">
-        <header className="flex flex-col gap-4 rounded-3xl border border-white/10 bg-white/[0.04] p-6 shadow-2xl md:flex-row md:items-center md:justify-between">
-          <div className="flex items-center gap-4">
-            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-yellow-500/10 text-yellow-300 border border-yellow-500/20">
-              <ShieldCheck size={28} />
-            </div>
-            <div>
-              <h1 className="text-3xl font-black text-white">Admin Dashboard</h1>
-              <p className="text-sm text-slate-400">
-                Manage users, credits, failed evaluations and service health.
-              </p>
-            </div>
-          </div>
+  const serviceOk = (value) => value === "connected" || value === "running" || value === "ok";
 
-          <div className="flex flex-wrap items-center gap-3">
+  return (
+    <div className="min-h-screen bg-canvas text-ink">
+      <header className="sticky top-0 z-30 border-b border-line bg-surface/95 backdrop-blur">
+        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-3 px-4 sm:px-8">
+          <div className="flex items-center gap-3">
+            <Wordmark />
+            <Badge tone="accent">Admin</Badge>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
             {overview?.evaluatingInterviews > 0 && (
-              <span className="flex items-center gap-2 rounded-2xl border border-blue-500/20 bg-blue-500/10 px-4 py-3 text-xs font-bold uppercase text-blue-300">
-                <RefreshCcw size={14} className="animate-spin" />
-                Live Sync
+              <span className="hidden items-center gap-1.5 text-[13px] text-brand sm:flex">
+                <RefreshCcw size={14} className="animate-spin" /> Live updates
               </span>
             )}
-
             {onSwitchToUser && (
-              <button
-                type="button"
-                onClick={onSwitchToUser}
-                className="flex items-center gap-2 rounded-2xl border border-indigo-500/30 bg-indigo-500/10 px-4 py-3 text-xs font-bold uppercase text-indigo-300 hover:bg-indigo-500/20 cursor-pointer transition"
-              >
-                <User size={15} /> Candidate View
-              </button>
+              <Button variant="secondary" size="sm" onClick={onSwitchToUser}>
+                <User size={14} /> Candidate view
+              </Button>
             )}
-
-            <button
-              type="button"
-              onClick={fetchAdminData}
-              className="flex items-center gap-2 rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-xs font-bold uppercase text-slate-300 hover:bg-white/10 cursor-pointer transition"
-            >
-              <RefreshCcw size={15} /> Refresh
-            </button>
-
-            <button
-              type="button"
-              onClick={handleLogoutClick}
-              className="flex items-center gap-2 rounded-2xl bg-red-600 px-4 py-3 text-xs font-bold uppercase text-white hover:bg-red-500 cursor-pointer transition"
-            >
-              <LogOut size={15} /> Logout
-            </button>
+            <Button variant="secondary" size="sm" onClick={fetchAdminData}>
+              <RefreshCcw size={14} /> Refresh
+            </Button>
+            <Button variant="ghost" size="sm" onClick={handleLogoutClick}>
+              <LogOut size={14} /> Sign out
+            </Button>
           </div>
-        </header>
+        </div>
+      </header>
 
-        {/* Status Metrics Cards */}
-        <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
-          {cards.map((card) => {
-            const Icon = card.icon;
-            return (
-              <div
-                key={card.label}
-                className="rounded-3xl border border-white/10 bg-white/[0.04] p-5"
-              >
-                <div className="flex items-center justify-between">
-                  <Icon size={20} className="text-purple-300" />
-                  <span className="rounded-full bg-purple-500/10 px-2 py-1 text-[10px] font-bold text-purple-300">
-                    LIVE
-                  </span>
-                </div>
-                <p className="mt-5 text-xs font-bold uppercase tracking-wider text-slate-500">
-                  {card.label}
-                </p>
-                <p className="mt-1 text-3xl font-black text-white">{card.value}</p>
-              </div>
-            );
-          })}
+      <main className="mx-auto max-w-7xl px-4 py-8 sm:px-8 lg:py-10">
+        <PageTitle
+          eyebrow="Operations"
+          title="Admin console"
+          description="Users, credits, failed evaluations and service health."
+        />
+
+        <section className="mb-6 grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-6">
+          {cards.map((card) => (
+            <StatTile key={card.label} label={card.label} value={card.value} accent={card.label === "Failed" || card.label === "Revenue"} />
+          ))}
         </section>
 
-        {/* Health Monitoring Section */}
-        <section className="rounded-3xl border border-white/10 bg-white/[0.04] p-6">
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="text-lg font-black text-white">Service Health</h2>
-              <p className="text-xs text-slate-500">
-                Backend, database, cache and queue status.
-              </p>
-            </div>
-            <span
-              className={`rounded-full px-3 py-1 text-[10px] font-black uppercase ${
-                health?.status === "ok"
-                  ? "bg-emerald-500/10 text-emerald-300 border border-emerald-500/20"
-                  : "bg-amber-500/10 text-amber-300 border border-amber-500/20"
-              }`}
-            >
-              {health?.status || "unknown"}
-            </span>
-          </div>
-
-          <div className="mt-5 grid grid-cols-2 gap-3 md:grid-cols-4">
+        <Card
+          className="mb-6"
+          title="Service health"
+          description="API, database, cache and queue status."
+          action={<Badge tone={health?.status === "ok" ? "good" : "warn"}>{health?.status || "unknown"}</Badge>}
+        >
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
             {healthItems.map((item) => {
               const Icon = item.icon;
-              const ok = item.value === "connected" || item.value === "running";
+              const ok = serviceOk(item.value);
               return (
-                <div
-                  key={item.label}
-                  className="rounded-2xl border border-white/10 bg-slate-950/50 p-4"
-                >
-                  <Icon size={17} className="text-slate-400" />
-                  <p className="mt-3 text-[10px] font-bold uppercase text-slate-500">
-                    {item.label}
-                  </p>
-                  <p
-                    className={`mt-1 text-xs font-black uppercase ${
-                      ok ? "text-emerald-300" : "text-amber-300"
-                    }`}
-                  >
-                    {item.value}
-                  </p>
+                <div key={item.label} className="flex items-center gap-3 rounded-lg border border-line bg-sidebar px-4 py-3">
+                  <Icon size={18} className="text-muted" />
+                  <div className="min-w-0">
+                    <p className="text-[13px] font-medium text-ink">{item.label}</p>
+                    <p className={`flex items-center gap-1.5 text-xs capitalize ${ok ? "text-good" : "text-warn"}`}>
+                      <span className={`h-1.5 w-1.5 rounded-full ${ok ? "bg-good" : "bg-accent"}`} aria-hidden />
+                      {item.value}
+                    </p>
+                  </div>
                 </div>
               );
             })}
           </div>
-        </section>
+        </Card>
 
-        {/* User Credits & Failed Evaluations Grid */}
         <section className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-          {/* User Credits Management */}
-          <div className="rounded-3xl border border-white/10 bg-white/[0.04] p-6">
-            <h2 className="text-lg font-black text-white">User Credits</h2>
-            <p className="text-xs text-slate-500">
-              Manually adjust credits for support or testing.
-            </p>
-
-            <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+          <Card title="User credits" description="Adjust credits for support or testing. Every change is audited.">
+            <div className="flex flex-col gap-2 sm:flex-row">
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") searchUsers();
                 }}
-                placeholder="Search user by name or email..."
-                className="w-full rounded-2xl border border-white/10 bg-slate-950/60 px-4 py-3 text-sm text-white outline-none transition-all placeholder:text-slate-600 focus:border-purple-500/40"
+                placeholder="Search by name or email"
+                className={inputClass}
               />
-              <button
-                type="button"
-                onClick={searchUsers}
-                className="rounded-2xl bg-purple-600 px-4 py-3 text-xs font-bold uppercase text-white hover:bg-purple-500 cursor-pointer"
-              >
-                Search
-              </button>
-              <button
-                type="button"
-                onClick={resetSearch}
-                className="rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-xs font-bold uppercase text-slate-300 hover:bg-white/10 cursor-pointer"
-              >
+              <Button onClick={searchUsers}>Search</Button>
+              <Button variant="secondary" onClick={resetSearch}>
                 Reset
-              </button>
+              </Button>
             </div>
+            {usersLoading && <p className="mt-3 text-[13px] text-muted">Updating user list…</p>}
 
-            {usersLoading && (
-              <p className="mt-3 text-xs text-purple-300">Updating user list...</p>
-            )}
-
-            <div className="mt-5 space-y-3 max-h-[430px] overflow-y-auto pr-1">
+            <div className="mt-4 max-h-[440px] overflow-y-auto">
               {users.length === 0 ? (
-                <div className="rounded-2xl border border-white/10 bg-slate-950/50 p-8 text-center text-sm text-slate-500">
-                  No users found.
-                </div>
+                <EmptyState title="No users found" />
               ) : (
-                users.map((u) => (
-                  <div
-                    key={u._id}
-                    className="rounded-2xl border border-white/10 bg-slate-950/50 p-4"
-                  >
-                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                      <div>
-                        <p className="font-bold text-white">{u.name || "Unnamed User"}</p>
-                        <p className="text-xs text-slate-500">{u.email}</p>
-                        <p className="mt-1 text-[10px] uppercase text-purple-300">
-                          {u.role || "User Account"}
+                <ul className="divide-y divide-line">
+                  {users.map((u) => (
+                    <li key={u._id} className="flex flex-col gap-3 py-3 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="min-w-0">
+                        <p className="flex items-center gap-2 text-sm font-medium text-ink">
+                          {u.name || "Unnamed user"}
+                          {u.role === "admin" && <Badge tone="accent">Admin</Badge>}
                         </p>
+                        <p className="truncate text-xs text-muted">{u.email}</p>
                       </div>
-
-                      <div className="flex items-center gap-2">
+                      <div className="flex shrink-0 items-center gap-2">
                         <input
                           type="number"
+                          min={0}
+                          max={10000}
+                          aria-label={`Credits for ${u.email}`}
                           value={creditInputs[u._id] ?? 0}
-                          onChange={(e) =>
-                            setCreditInputs((prev) => ({
-                              ...prev,
-                              [u._id]: e.target.value,
-                            }))
-                          }
-                          className="w-24 rounded-xl border border-white/10 bg-slate-900 px-3 py-2 text-sm text-white outline-none"
+                          onChange={(e) => setCreditInputs((prev) => ({ ...prev, [u._id]: e.target.value }))}
+                          className={`${inputClass} tabular h-8 w-24`}
                         />
-                        <button
-                          type="button"
-                          onClick={() => updateCredits(u._id)}
-                          disabled={savingUserId === u._id}
-                          className="flex items-center gap-1 rounded-xl bg-purple-600 px-3 py-2 text-xs font-bold text-white hover:bg-purple-500 disabled:opacity-60 cursor-pointer"
-                        >
-                          <Save size={13} />
-                          {savingUserId === u._id ? "Saving" : "Save"}
-                        </button>
+                        <Button size="sm" onClick={() => updateCredits(u._id)} disabled={savingUserId === u._id}>
+                          <Save size={13} /> {savingUserId === u._id ? "Saving" : "Save"}
+                        </Button>
                       </div>
-                    </div>
-                  </div>
-                ))
+                    </li>
+                  ))}
+                </ul>
               )}
             </div>
-          </div>
+          </Card>
 
-          {/* Failed Evaluations Log */}
-          <div className="rounded-3xl border border-white/10 bg-white/[0.04] p-6">
-            <h2 className="text-lg font-black text-white">Failed Evaluations</h2>
-            <p className="text-xs text-slate-500">
-              Recent worker/API failures from async evaluation.
-            </p>
-
-            <div className="mt-5 space-y-3 max-h-[430px] overflow-y-auto pr-1">
+          <Card title="Failed evaluations" description="Interviews whose scoring failed. Retrying is safe.">
+            <div className="max-h-[500px] overflow-y-auto">
               {failedInterviews.length === 0 ? (
-                <div className="rounded-2xl border border-white/10 bg-slate-950/50 p-8 text-center text-sm text-slate-500">
-                  No failed evaluations found.
-                </div>
+                <EmptyState title="Nothing has failed" text="Failed scoring jobs will appear here." />
               ) : (
-                failedInterviews.map((item) => (
-                  <div
-                    key={item._id}
-                    className="rounded-2xl border border-red-500/20 bg-red-500/10 p-4"
-                  >
-                    <p className="font-bold text-white">
-                      {item.topic?.length > 50
-                        ? "Personal Resume Screen"
-                        : item.topic || "Interview Session"}
-                    </p>
-                    <p className="mt-1 text-xs text-red-200">
-                      {item.user?.email || "Unknown user"}
-                    </p>
-                    <p className="mt-2 text-xs text-slate-400 line-clamp-2">
-                      {typeof item.overallFeedback === "string"
-                        ? item.overallFeedback
-                        : item.overallFeedback?.text || "No failure details available."}
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => retryFailedEvaluation(item._id)}
-                      className="mt-4 rounded-xl bg-red-600 px-4 py-2 text-xs font-bold uppercase text-white hover:bg-red-500 cursor-pointer"
-                    >
-                      Retry Evaluation
-                    </button>
-                  </div>
-                ))
+                <ul className="divide-y divide-line">
+                  {failedInterviews.map((item) => (
+                    <li key={item._id} className="flex flex-col gap-3 py-3 sm:flex-row sm:items-start sm:justify-between">
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-ink">
+                          {item.topic?.length > 50 ? "Resume interview" : item.topic || "Interview"}
+                        </p>
+                        <p className="text-xs text-muted">{item.user?.email || "Unknown user"}</p>
+                        <p className="mt-1 line-clamp-2 text-xs text-ink-2">
+                          {typeof item.overallFeedback === "string"
+                            ? item.overallFeedback
+                            : item.overallFeedback?.text || "No failure details available."}
+                        </p>
+                      </div>
+                      <Button variant="secondary" size="sm" onClick={() => retryFailedEvaluation(item._id)} className="shrink-0">
+                        <RefreshCcw size={13} /> Retry
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
               )}
             </div>
-          </div>
+          </Card>
         </section>
-      </div>
+      </main>
     </div>
   );
 }

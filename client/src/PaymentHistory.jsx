@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { apiUrl } from "./config/api";
+import { authFetch } from "./config/api";
+import { Badge, EmptyState, Modal, Notice } from "./components/ui";
 
 export default function PaymentHistory({ onClose }) {
   const [payments, setPayments] = useState([]);
@@ -9,15 +10,8 @@ export default function PaymentHistory({ onClose }) {
   useEffect(() => {
     const fetchHistory = async () => {
       try {
-        let token = localStorage.getItem("token");
-        if (!token || token === "null" || token === "undefined") {
-          token = "dev-test-token-12345";
-        }
 
-        const res = await fetch(apiUrl("/api/payments/history"), {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
+        const res = await authFetch("/api/payments/history", {
         });
 
         const data = await res.json();
@@ -45,64 +39,48 @@ export default function PaymentHistory({ onClose }) {
     fetchHistory();
   }, []);
 
+  const statusTone = (status) => (status === "paid" || status === "completed" || !status ? "good" : status === "failed" ? "bad" : "warn");
+
   return (
-    <div
-      className="fixed inset-0 z-[70] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && onClose) onClose();
-      }}
-      onKeyDown={(e) => {
-        if (e.key === "Escape" && onClose) onClose();
-      }}
-      tabIndex={-1}
-      ref={(el) => el?.focus()}
-    >
-      <div className="bg-[#151D30] border border-gray-800 rounded-2xl p-6 w-full max-w-3xl">
-        <div className="flex justify-between items-center border-b border-gray-800 pb-4">
-          <h2 className="text-xl font-black text-white">Billing History</h2>
-          <button
-            onClick={onClose}
-            className="text-gray-400 hover:text-white text-sm"
-          >
-            Close
-          </button>
-        </div>
-
-        <div className="mt-5 space-y-3 max-h-80 overflow-y-auto">
-          {loading ? (
-            <p className="text-gray-400 text-xs text-center py-6">Loading transactions...</p>
-          ) : errorMsg ? (
-            <p className="text-red-400 text-xs text-center py-6">{errorMsg}</p>
-          ) : payments.length === 0 ? (
-            <p className="text-gray-400 text-xs text-center py-6">No payments found.</p>
-          ) : (
-            payments.map((p, idx) => (
-              <div
-                key={p._id || p.orderId || idx}
-                className="bg-[#0B0F19] border border-gray-800 rounded-xl p-4 flex justify-between items-center"
-              >
-                <div>
-                  <p className="text-white font-bold text-sm">
-                    +{p.credits || 0} Credits
-                  </p>
-                  <p className="text-xs text-gray-400">
-                    {p.createdAt ? new Date(p.createdAt).toLocaleString() : "Recent"}
-                  </p>
-                </div>
-
-                <div className="text-right">
-                  <p className="text-white font-bold text-sm">
-                    ₹{typeof p.amount === "number" ? (p.amount > 1000 ? p.amount / 100 : p.amount) : 0}
-                  </p>
-                  <p className="text-green-400 text-xs capitalize">
+    <Modal title="Billing history" onClose={onClose} width="max-w-2xl">
+      {loading ? (
+        <p className="py-8 text-center text-[13px] text-muted">Loading transactions…</p>
+      ) : errorMsg ? (
+        <Notice tone="bad">{errorMsg}</Notice>
+      ) : payments.length === 0 ? (
+        <EmptyState title="No payments yet" text="Credit purchases will appear here." />
+      ) : (
+        <table className="w-full text-left text-[13px]">
+          <thead className="text-xs text-muted">
+            <tr className="border-b border-line">
+              <th className="py-2.5 pr-4 font-medium">Date</th>
+              <th className="py-2.5 pr-4 font-medium">Credits</th>
+              <th className="py-2.5 pr-4 font-medium">Amount</th>
+              <th className="py-2.5 font-medium">Status</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-line">
+            {payments.map((p, idx) => (
+              <tr key={p._id || p.orderId || idx}>
+                <td className="py-3 pr-4 text-ink-2">
+                  {p.createdAt
+                    ? new Date(p.createdAt).toLocaleString("en-IN", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })
+                    : "Recent"}
+                </td>
+                <td className="tabular py-3 pr-4 font-medium text-ink">+{p.credits || 0}</td>
+                <td className="tabular py-3 pr-4 text-ink">
+                  ₹{typeof p.amount === "number" ? (p.amount > 1000 ? p.amount / 100 : p.amount) : 0}
+                </td>
+                <td className="py-3">
+                  <Badge tone={statusTone(p.status)} className="capitalize">
                     {p.status || "Completed"}
-                  </p>
-                </div>
-              </div>
-            ))
-          )}
-        </div>
-      </div>
-    </div>
+                  </Badge>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </Modal>
   );
 }

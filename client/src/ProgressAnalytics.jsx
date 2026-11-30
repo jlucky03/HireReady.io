@@ -1,14 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  ArrowLeft,
-  Trophy,
-  BarChart3,
-  TrendingUp,
-  Target,
-  CheckCircle,
-  AlertTriangle,
-} from "lucide-react";
-import {
   ResponsiveContainer,
   LineChart,
   Line,
@@ -18,8 +9,20 @@ import {
   CartesianGrid,
   BarChart,
   Bar,
+  Cell,
 } from "recharts";
-import { apiUrl } from "./config/api";
+import { authFetch } from "./config/api";
+import { AiSpinner } from "./components/Spinners";
+import { Badge, Button, Card, EmptyState, Notice, PageTitle, StatTile } from "./components/ui";
+
+// Chart colours from the 4-colour palette (index.css).
+const CHART = {
+  teal: "#0f6b5f",
+  amber: "#c8862a",
+  axis: "#737b78",
+  grid: "#efece5",
+  tooltip: { background: "#ffffff", border: "1px solid #e6e3db", borderRadius: 8, fontSize: 13, color: "#1c2321" },
+};
 
 export default function ProgressAnalytics({ onBack }) {
   const [analytics, setAnalytics] = useState(null);
@@ -29,15 +32,8 @@ export default function ProgressAnalytics({ onBack }) {
   useEffect(() => {
     const fetchAnalytics = async () => {
       try {
-        let token = localStorage.getItem("token");
-        if (!token || token === "null" || token === "undefined") {
-          token = "dev-test-token-12345";
-        }
 
-        const res = await fetch(apiUrl("/api/interviews/analytics"), {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
+        const res = await authFetch("/api/interviews/analytics", {
         });
 
         const data = await res.json();
@@ -58,26 +54,8 @@ export default function ProgressAnalytics({ onBack }) {
     fetchAnalytics();
   }, []);
 
-  const getScoreClass = (score) => {
-    if (typeof score !== "number" || isNaN(score)) return "text-slate-400";
-    if (score < 40) return "text-red-400";
-    if (score < 70) return "text-amber-400";
-    return "text-emerald-400";
-  };
-
-  const getStatusClass = (status) => {
-    if (status === "completed") return "bg-emerald-500/10 text-emerald-300";
-    if (status === "failed") return "bg-red-500/10 text-red-300";
-    if (status === "evaluating") return "bg-blue-500/10 text-blue-300";
-    return "bg-amber-500/10 text-amber-300";
-  };
-
-  const getScoreBadgeClass = (score) => {
-    if (typeof score !== "number") return "bg-slate-700/30 text-slate-300";
-    if (score < 40) return "bg-red-500/10 text-red-300";
-    if (score < 70) return "bg-amber-500/10 text-amber-300";
-    return "bg-emerald-500/10 text-emerald-300";
-  };
+  const statusTone = (status) =>
+    status === "completed" ? "good" : status === "failed" ? "bad" : status === "evaluating" ? "brand" : "warn";
 
   const safeAnalytics = useMemo(() => {
     const recentList = Array.isArray(analytics?.recentInterviews) ? analytics.recentInterviews : [];
@@ -121,209 +99,141 @@ export default function ProgressAnalytics({ onBack }) {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center">
-        <div className="text-slate-400 text-xs">Loading your progress...</div>
+      <div className="py-24">
+        <AiSpinner label="Loading your progress…" />
       </div>
     );
   }
 
   const hasCompleted = safeAnalytics.completedInterviews > 0;
-
-  const statCards = [
-    { label: "Total Attempts", value: safeAnalytics.totalInterviews, icon: BarChart3 },
-    { label: "Completed", value: safeAnalytics.completedInterviews, icon: CheckCircle },
-    {
-      label: "Average Score",
-      value: hasCompleted ? `${safeAnalytics.averageScore}%` : "-",
-      icon: TrendingUp,
-      num: hasCompleted ? safeAnalytics.averageScore : null,
-    },
-    {
-      label: "Best Score",
-      value: hasCompleted ? `${safeAnalytics.bestScore}%` : "-",
-      icon: Trophy,
-      num: hasCompleted ? safeAnalytics.bestScore : null,
-    },
-    {
-      label: "Latest Score",
-      value: hasCompleted ? `${safeAnalytics.latestScore}%` : "-",
-      icon: Target,
-      num: hasCompleted ? safeAnalytics.latestScore : null,
-      trend: safeAnalytics.trend,
-    },
-  ];
+  const trend = safeAnalytics.trend;
 
   return (
-    <div className="min-h-screen bg-slate-950 text-white p-6">
-      <div className="max-w-7xl mx-auto space-y-6">
-        <div className="flex items-center justify-between">
-          <div>
-            <h1 className="text-2xl font-black">My Progress</h1>
-            <p className="text-slate-400 text-xs mt-1">
-              Track your interview performance and weak areas.
-            </p>
-          </div>
+    <>
+      <PageTitle
+        eyebrow="Performance"
+        title="Progress"
+        description="How your interview scores change over time and by topic."
+        actions={
+          <Button variant="secondary" onClick={onBack}>
+            Back to dashboard
+          </Button>
+        }
+      />
 
-          <button
-            onClick={onBack}
-            className="flex items-center gap-2 bg-slate-800 hover:bg-slate-700 px-4 py-2 rounded-xl text-xs font-bold cursor-pointer transition"
-          >
-            <ArrowLeft size={15} /> Back
-          </button>
-        </div>
+      {error && (
+        <Notice tone="bad" className="mb-6">
+          {error}
+        </Notice>
+      )}
 
-        {error && (
-          <div className="bg-red-500/10 border border-red-500/30 text-red-300 p-4 rounded-xl text-xs">
-            {error}
-          </div>
-        )}
+      <div className="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-5">
+        <StatTile label="Interviews started" value={safeAnalytics.totalInterviews} />
+        <StatTile label="Completed" value={safeAnalytics.completedInterviews} />
+        <StatTile label="Average score" value={hasCompleted ? safeAnalytics.averageScore : "–"} detail="Out of 100" />
+        <StatTile label="Best score" value={hasCompleted ? safeAnalytics.bestScore : "–"} detail="Out of 100" />
+        <StatTile
+          label="Latest score"
+          value={hasCompleted ? safeAnalytics.latestScore : "–"}
+          accent
+          detail={
+            typeof trend === "number"
+              ? trend > 0
+                ? `Up ${trend} on the previous one`
+                : trend < 0
+                  ? `Down ${Math.abs(trend)} on the previous one`
+                  : "Same as the previous one"
+              : "Needs two reports to compare"
+          }
+        />
+      </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-          {statCards.map((card) => {
-            const Icon = card.icon;
+      <div className="mb-6 grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <Card title="Score over time" description="Each point is one completed interview.">
+          {safeAnalytics.progressOverTime.length === 0 ? (
+            <EmptyState title="No scores yet" text="Complete interviews to see your trend." />
+          ) : (
+            <div className="h-[260px] w-full min-w-0">
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={safeAnalytics.progressOverTime} margin={{ top: 8, right: 8, left: -18, bottom: 0 }}>
+                  <CartesianGrid stroke={CHART.grid} vertical={false} />
+                  <XAxis dataKey="label" stroke={CHART.axis} tickLine={false} axisLine={false} fontSize={12} />
+                  <YAxis domain={[0, 100]} stroke={CHART.axis} tickLine={false} axisLine={false} fontSize={12} />
+                  <Tooltip contentStyle={CHART.tooltip} />
+                  <Line
+                    isAnimationActive={false}
+                    type="monotone"
+                    dataKey="score"
+                    stroke={CHART.teal}
+                    strokeWidth={2.5}
+                    dot={{ r: 3.5, fill: CHART.teal, strokeWidth: 0 }}
+                    activeDot={{ r: 5, fill: CHART.amber, strokeWidth: 0 }}
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+        </Card>
 
-            return (
-              <div
-                key={card.label}
-                className="bg-slate-900 border border-slate-800 rounded-2xl p-5"
-              >
-                <div className="flex items-center justify-between">
-                  <div className="bg-indigo-500/10 p-2.5 rounded-xl">
-                    <Icon size={18} className="text-indigo-400" />
-                  </div>
+        <Card title="Average by topic" description="Topics below 60 are highlighted.">
+          {safeAnalytics.topicPerformance.length === 0 ? (
+            <EmptyState title="No topic data yet" text="Topic averages appear after completed interviews." />
+          ) : (
+            <div className="h-[260px] w-full min-w-0">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={safeAnalytics.topicPerformance} margin={{ top: 8, right: 8, left: -18, bottom: 0 }}>
+                  <CartesianGrid stroke={CHART.grid} vertical={false} />
+                  <XAxis dataKey="topic" stroke={CHART.axis} tickLine={false} axisLine={false} fontSize={12} />
+                  <YAxis domain={[0, 100]} stroke={CHART.axis} tickLine={false} axisLine={false} fontSize={12} />
+                  <Tooltip contentStyle={CHART.tooltip} cursor={{ fill: CHART.grid }} />
+                  <Bar dataKey="averageScore" radius={[5, 5, 0, 0]} maxBarSize={48} isAnimationActive={false}>
+                    {safeAnalytics.topicPerformance.map((item, i) => (
+                      <Cell key={i} fill={item.averageScore < 60 ? CHART.amber : CHART.teal} />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+        </Card>
+      </div>
 
-                  {card.label === "Latest Score" && typeof card.trend === "number" && (
-                    <span
-                      className={`text-xs font-bold px-2 py-0.5 rounded-lg ${
-                        card.trend > 0
-                          ? "bg-emerald-500/10 text-emerald-300"
-                          : card.trend < 0
-                          ? "bg-red-500/10 text-red-300"
-                          : "bg-slate-700/50 text-slate-300"
-                      }`}
-                    >
-                      {card.trend > 0 ? `+${card.trend}%` : `${card.trend}%`}
-                    </span>
-                  )}
-                </div>
-
-                <p className="text-slate-400 text-[11px] uppercase font-bold mt-4">
-                  {card.label}
-                </p>
-                <h2 className={`text-2xl font-black mt-1 ${getScoreClass(card.num)}`}>
-                  {card.value}
-                </h2>
-              </div>
-            );
-          })}
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
-            <h2 className="text-base font-bold mb-4">Progress Over Time</h2>
-            {safeAnalytics.progressOverTime.length === 0 ? (
-              <p className="text-slate-500 text-xs py-8 text-center">
-                Complete interviews to see your progress trend.
-              </p>
-            ) : (
-              <div className="h-[260px] w-full min-w-0">
-                <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={safeAnalytics.progressOverTime}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                    <XAxis dataKey="label" stroke="#94a3b8" />
-                    <YAxis domain={[0, 100]} stroke="#94a3b8" />
-                    <Tooltip
-                      contentStyle={{
-                        backgroundColor: "#020617",
-                        border: "1px solid #334155",
-                        borderRadius: "12px",
-                      }}
-                    />
-                    <Line
-                      type="monotone"
-                      dataKey="score"
-                      stroke="#818cf8"
-                      strokeWidth={3}
-                      dot={{ r: 4 }}
-                    />
-                  </LineChart>
-                </ResponsiveContainer>
-              </div>
-            )}
-          </div>
-
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
-            <h2 className="text-base font-bold mb-4">Topic-wise Performance</h2>
-            {safeAnalytics.topicPerformance.length === 0 ? (
-              <p className="text-slate-500 text-xs py-8 text-center">
-                Topic metrics will appear after completed sessions.
-              </p>
-            ) : (
-              <div className="h-[260px] w-full min-w-0">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={safeAnalytics.topicPerformance}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                    <XAxis dataKey="topic" stroke="#94a3b8" />
-                    <YAxis domain={[0, 100]} stroke="#94a3b8" />
-                    <Tooltip
-                      contentStyle={{
-                        backgroundColor: "#020617",
-                        border: "1px solid #334155",
-                        borderRadius: "12px",
-                      }}
-                    />
-                    <Bar dataKey="averageScore" fill="#22c55e" radius={[6, 6, 0, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            )}
-          </div>
-        </div>
-
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
-          <h2 className="text-base font-bold mb-4">Recent Sessions</h2>
+      <Card title="Recent interviews" bodyClassName="pt-2">
+        {safeAnalytics.recentInterviews.length === 0 ? (
+          <EmptyState title="No interviews yet" text="Your sessions will appear here." />
+        ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-xs">
-              <thead>
-                <tr className="text-slate-400 border-b border-slate-800">
-                  <th className="text-left py-3">Topic</th>
-                  <th className="text-left py-3">Difficulty</th>
-                  <th className="text-left py-3">Score</th>
-                  <th className="text-left py-3">Status</th>
-                  <th className="text-left py-3">Date</th>
+            <table className="w-full text-left text-[13px]">
+              <thead className="text-xs text-muted">
+                <tr className="border-b border-line">
+                  <th className="py-2.5 pr-4 font-medium">Topic</th>
+                  <th className="py-2.5 pr-4 font-medium">Level</th>
+                  <th className="py-2.5 pr-4 font-medium">Score</th>
+                  <th className="py-2.5 pr-4 font-medium">Status</th>
+                  <th className="py-2.5 font-medium">Date</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody className="divide-y divide-line">
                 {safeAnalytics.recentInterviews.map((item, idx) => (
-                  <tr key={item._id || item.id || idx} className="border-b border-slate-800/70">
-                    <td className="py-3 font-bold">{item.topic}</td>
-                    <td className="py-3 text-slate-400 capitalize">{item.difficulty}</td>
-                    <td className="py-3">
-                      {item.score !== null && typeof item.score === "number" ? (
-                        <span className={`px-2 py-0.5 rounded-lg font-bold ${getScoreBadgeClass(item.score)}`}>
-                          {item.score}%
-                        </span>
-                      ) : (
-                        "-"
-                      )}
+                  <tr key={item._id || item.id || idx}>
+                    <td className="py-3 pr-4 font-medium text-ink">{item.topic}</td>
+                    <td className="py-3 pr-4 capitalize text-ink-2">{item.difficulty}</td>
+                    <td className="tabular py-3 pr-4 font-semibold text-ink">
+                      {typeof item.score === "number" ? item.score : "–"}
                     </td>
-                    <td className="py-3">
-                      <span className={`capitalize font-bold px-2 py-0.5 rounded-lg ${getStatusClass(item.status)}`}>
+                    <td className="py-3 pr-4">
+                      <Badge tone={statusTone(item.status)} className="capitalize">
                         {item.status}
-                      </span>
+                      </Badge>
                     </td>
-                    <td className="py-3 text-slate-400">{item.date || "Recent"}</td>
+                    <td className="py-3 text-muted">{item.date || "Recent"}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
-
-            {safeAnalytics.recentInterviews.length === 0 && (
-              <p className="text-slate-500 text-xs py-5 text-center">No interview records found.</p>
-            )}
           </div>
-        </div>
-      </div>
-    </div>
+        )}
+      </Card>
+    </>
   );
 }

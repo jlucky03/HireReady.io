@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useAuthStore } from "./store/authStore";
-import { apiUrl } from "./config/api";
+import { authFetch } from "./config/api";
+import { Badge, Button, Modal } from "./components/ui";
 
 const plans = [
   { id: "starter", name: "Starter", credits: 10, price: 99 },
@@ -29,16 +30,11 @@ export default function BuyCredits({ onClose, showToast = (msg) => alert(msg) })
     setLoadingPlan(planId);
 
     try {
-      let token = localStorage.getItem("token");
-      if (!token || token === "null" || token === "undefined") {
-        token = "dev-test-token-12345";
-      }
 
-      const orderRes = await fetch(apiUrl("/api/payments/create-order"), {
+      const orderRes = await authFetch("/api/payments/create-order", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({ plan: planId }),
       });
@@ -48,28 +44,26 @@ export default function BuyCredits({ onClose, showToast = (msg) => alert(msg) })
 
       const loaded = await loadRazorpay();
       if (!loaded || !window.Razorpay) {
-        // Fallback for local mock testing
-        showToast?.(`Mock purchase successful! Credits added.`, "success");
-        setUser?.({ ...user, credits: (user?.credits || 0) + (order.credits || 25) });
-        if (onClose) onClose();
-        return;
+        // Never show credits that were not paid for; the server balance is unchanged.
+        throw new Error(
+          "The payment service could not be loaded. Check your connection or ad blocker and try again."
+        );
       }
 
       const options = {
         key: order.key || order.keyId,
         amount: order.amount,
         currency: order.currency || "INR",
-        name: "HireReady AI",
+        name: "HireReady",
         description: `${order.credits} Credits Purchase`,
         order_id: order.orderId,
 
         handler: async (response) => {
           try {
-            const verifyRes = await fetch(apiUrl("/api/payments/verify"), {
+            const verifyRes = await authFetch("/api/payments/verify", {
               method: "POST",
               headers: {
                 "Content-Type": "application/json",
-                Authorization: `Bearer ${token}`,
               },
               body: JSON.stringify(response),
             });
@@ -94,7 +88,7 @@ export default function BuyCredits({ onClose, showToast = (msg) => alert(msg) })
           },
         },
 
-        theme: { color: "#7C3AED" },
+        theme: { color: "#0f6b5f" },
       };
 
       const razorpay = new window.Razorpay(options);
@@ -111,59 +105,46 @@ export default function BuyCredits({ onClose, showToast = (msg) => alert(msg) })
     }
   };
 
-  return (
-    <div
-      className="fixed inset-0 z-[70] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && onClose) onClose();
-      }}
-      onKeyDown={(e) => {
-        if (e.key === "Escape" && onClose) onClose();
-      }}
-      tabIndex={-1}
-      ref={(el) => el?.focus()}
-    >
-      <div className="bg-[#151D30] border border-gray-800 rounded-2xl p-6 w-full max-w-3xl">
-        <div className="flex justify-between items-center border-b border-gray-800 pb-4">
-          <div>
-            <h2 className="text-xl font-black text-white">Buy Credits</h2>
-            <p className="text-xs text-gray-400 mt-1">
-              Use credits for ATS scans and AI interviews.
-            </p>
-          </div>
-          <button
-            onClick={onClose}
-            className="text-gray-400 hover:text-white text-sm"
-          >
-            Close
-          </button>
-        </div>
+  // Cheapest price per credit gets a factual "best value" label.
+  const bestValueId = plans.reduce((best, p) => (p.price / p.credits < best.price / best.credits ? p : best), plans[0]).id;
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mt-6">
-          {plans.map((p) => (
+  return (
+    <Modal title="Buy credits" onClose={onClose} width="max-w-3xl">
+      <p className="-mt-1 text-[13px] text-muted">
+        An interview uses 3 credits and a resume check uses 1. Payments are handled securely by Razorpay.
+      </p>
+      <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-3">
+        {plans.map((p) => {
+          const best = p.id === bestValueId;
+          return (
             <div
               key={p.id}
-              className="bg-[#0B0F19] border border-gray-800 rounded-2xl p-5 flex flex-col justify-between"
+              className={`flex flex-col justify-between rounded-xl border p-5 ${
+                best ? "border-accent/50 bg-accent-tint/50 ring-1 ring-accent/30" : "border-line bg-surface"
+              }`}
             >
               <div>
-                <h3 className="text-white font-bold">{p.name}</h3>
-                <p className="text-3xl font-black text-purple-400 mt-3">{p.credits}</p>
-                <p className="text-xs text-gray-500">credits</p>
-                <p className="text-lg font-bold text-white mt-4">₹{p.price}</p>
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-semibold text-ink">{p.name}</h3>
+                  {best && <Badge tone="accent">Lowest price per credit</Badge>}
+                </div>
+                <p className="tabular mt-4 font-display text-4xl font-semibold text-ink">{p.credits}</p>
+                <p className="text-[13px] text-muted">credits · about {Math.floor(p.credits / 3)} interviews</p>
+                <p className="tabular mt-4 text-xl font-semibold text-ink">₹{p.price}</p>
+                <p className="tabular text-xs text-muted">₹{(p.price / p.credits).toFixed(2)} per credit</p>
               </div>
-
-              <button
-                type="button"
+              <Button
+                variant={best ? "accent" : "primary"}
                 onClick={() => buyPlan(p.id)}
-                disabled={loadingPlan === p.id}
-                className="w-full mt-5 bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white text-xs font-bold uppercase py-2.5 rounded-xl cursor-pointer transition"
+                disabled={Boolean(loadingPlan)}
+                className="mt-5 w-full"
               >
-                {loadingPlan === p.id ? "Processing..." : "Buy Now"}
-              </button>
+                {loadingPlan === p.id ? "Opening checkout…" : `Buy ${p.name}`}
+              </Button>
             </div>
-          ))}
-        </div>
+          );
+        })}
       </div>
-    </div>
+    </Modal>
   );
 }

@@ -1,15 +1,5 @@
 import { useState } from "react";
-import {
-  Sparkles,
-  Mail,
-  Lock,
-  User,
-  ArrowRight,
-  ShieldCheck,
-  AlertCircle,
-  ShieldAlert,
-  UserCheck,
-} from "lucide-react";
+import { AlertCircle, CheckCircle2 } from "lucide-react";
 import { auth, googleProvider } from "./firebase";
 import {
   signInWithEmailAndPassword,
@@ -18,32 +8,25 @@ import {
   updateProfile,
 } from "firebase/auth";
 import { DotWaveSpinner } from "./components/Spinners";
+import { Button, Field, Wordmark } from "./components/ui";
+import { inputClass } from "./components/uiStyles";
 
-export default function AuthPage({ onLoginSuccess }) {
+const PRODUCT_POINTS = [
+  "Practise spoken technical interviews on a topic, a skill or your resume.",
+  "Every answer is scored against a rubric, with quotes from what you said.",
+  "Your weak skills are tracked over time and turned into a practice plan.",
+];
+
+// serverError: why our server refused the sign-in (shown until the user tries again).
+export default function AuthPage({ onLoginSuccess, serverError = "" }) {
   const [isSignUp, setIsSignUp] = useState(false);
 
-  // Pre-filled with your main admin email
-  const [name, setName] = useState("Lucky Sanodiya");
-  const [email, setEmail] = useState("sanodiyalucky@gmail.com");
-  const [password, setPassword] = useState("admin123456");
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-
-  const handleQuickFill = (role) => {
-    setError("");
-    if (role === "admin") {
-      setIsSignUp(false);
-      setName("Lucky Sanodiya");
-      setEmail("sanodiyalucky@gmail.com");
-      setPassword("admin123456");
-    } else if (role === "candidate") {
-      setIsSignUp(false);
-      setName("Demo Candidate");
-      setEmail("lsanodiya057.btech2023@it.nitrr.ac.in");
-      setPassword("candidate123");
-    }
-  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -75,7 +58,7 @@ export default function AuthPage({ onLoginSuccess }) {
         err.code === "auth/invalid-credential"
       ) {
         message =
-          "Invalid password or user not registered in Firebase. You can also click 'Continue with Google'.";
+          "Incorrect email or password. If you signed up with Google, use \"Continue with Google\".";
       } else if (err.code === "auth/email-already-in-use") {
         message = "An account already exists with this email.";
       } else if (err.code === "auth/weak-password") {
@@ -103,204 +86,118 @@ export default function AuthPage({ onLoginSuccess }) {
   };
 
   return (
-    <div className="h-screen max-h-screen bg-[#06080F] text-slate-100 font-sans antialiased flex flex-col justify-between overflow-hidden relative selection:bg-indigo-500/20 p-4">
-      {/* Background ambient glow */}
-      <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden opacity-45">
-        <div className="absolute -top-40 left-1/3 h-[450px] w-[550px] rounded-full bg-indigo-600/15 blur-[140px]" />
-        <div className="absolute top-1/2 -right-20 h-[450px] w-[550px] rounded-full bg-purple-600/15 blur-[140px]" />
-      </div>
+    <div className="flex min-h-screen bg-canvas text-ink">
+      {/* Left: what the product does (hidden on small screens) */}
+      <aside className="hidden w-[44%] max-w-xl flex-col justify-between bg-brand p-12 text-white lg:flex">
+        <span className="inline-flex items-center gap-2">
+          <span className="relative flex h-8 w-8 items-center justify-center rounded-md bg-white font-display text-base font-semibold text-brand">
+            H<span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-accent ring-2 ring-brand" />
+          </span>
+          <span className="font-display text-xl font-semibold">HireReady</span>
+        </span>
+        <div>
+          <h2 className="font-display text-[34px] font-semibold leading-tight">
+            Interview practice that shows you exactly what to improve.
+          </h2>
+          <ul className="mt-6 space-y-3.5">
+            {PRODUCT_POINTS.map((point) => (
+              <li key={point} className="flex gap-3 text-[15px] leading-relaxed text-white/85">
+                <CheckCircle2 size={18} className="mt-0.5 shrink-0 text-[#f2c27a]" />
+                {point}
+              </li>
+            ))}
+          </ul>
+        </div>
+        <p className="text-xs text-white/60">Final-year project · B.Tech Information Technology</p>
+      </aside>
 
-      {/* Main Auth Card */}
-      <div className="relative z-10 my-auto mx-auto w-full max-w-md">
-        <div className="rounded-3xl border border-white/[0.08] bg-[#0B0E17]/85 p-7 backdrop-blur-xl shadow-2xl">
-          {/* Header & Brand */}
-          <div className="text-center space-y-2 mb-5">
-            <div className="inline-flex h-11 w-11 items-center justify-center rounded-2xl bg-gradient-to-tr from-indigo-600 to-violet-500 shadow-md shadow-indigo-900/40 mb-1">
-              <Sparkles size={20} className="text-white" />
-            </div>
-            <div className="flex items-center justify-center gap-1.5">
-              <h1 className="text-2xl font-black tracking-tight text-white">
-                HireReady
-              </h1>
-              <span className="rounded-md bg-indigo-500/10 px-1.5 py-0.5 text-[10px] font-bold text-indigo-400 border border-indigo-500/20">
-                AI
-              </span>
-            </div>
-            <p className="text-xs text-slate-400">
-              {isSignUp
-                ? "Create your candidate account"
-                : "Sign in to access your dashboard"}
-            </p>
-          </div>
+      {/* Right: form */}
+      <main className="flex flex-1 items-center justify-center px-4 py-10">
+        <div className="w-full max-w-sm">
+          <Wordmark className="mb-8 block text-lg lg:hidden" />
+          <h1 className="font-display text-[28px] font-semibold text-ink">{isSignUp ? "Create your account" : "Sign in"}</h1>
+          <p className="mt-1 text-sm text-muted">
+            {isSignUp ? "New accounts start with free interview credits." : "Welcome back. Sign in to continue practising."}
+          </p>
 
-          {/* Quick-Fill Presets for Reviewers */}
-          <div className="mb-4 flex items-center gap-2 rounded-2xl border border-white/5 bg-slate-950/60 p-1.5">
-            <button
-              type="button"
-              onClick={() => handleQuickFill("admin")}
-              className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
-                email === "sanodiyalucky@gmail.com"
-                  ? "bg-indigo-600 text-white shadow-sm"
-                  : "text-slate-400 hover:text-white"
-              }`}
+          {(error || serverError) && (
+            <div
+              role="alert"
+              className="mt-5 flex items-start gap-2 rounded-md border border-bad/20 bg-bad-tint px-3 py-2.5 text-[13px] text-bad"
             >
-              <ShieldAlert size={13} />
-              Admin Mode
-            </button>
-            <button
-              type="button"
-              onClick={() => handleQuickFill("candidate")}
-              className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
-                email === "lsanodiya057.btech2023@it.nitrr.ac.in"
-                  ? "bg-indigo-600 text-white shadow-sm"
-                  : "text-slate-400 hover:text-white"
-              }`}
-            >
-              <UserCheck size={13} />
-              Candidate Mode
-            </button>
-          </div>
-
-          {/* Error Banner */}
-          {error && (
-            <div className="mb-4 flex items-center gap-2 rounded-xl border border-red-500/20 bg-red-500/10 p-3 text-xs text-red-300">
-              <AlertCircle size={14} className="shrink-0" />
-              <span>{error}</span>
+              <AlertCircle size={15} className="mt-px shrink-0" />
+              <span>{error || serverError}</span>
             </div>
           )}
 
-          {/* Form */}
-          <form onSubmit={handleSubmit} className="space-y-3.5">
+          <form onSubmit={handleSubmit} className="mt-6 space-y-4">
             {isSignUp && (
-              <div className="space-y-1 text-left">
-                <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                  Full Name
-                </label>
-                <div className="relative flex items-center">
-                  <User size={15} className="absolute left-3.5 text-slate-500" />
-                  <input
-                    type="text"
-                    required
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="Lucky Sanodiya"
-                    className="w-full rounded-xl border border-white/10 bg-slate-950/70 py-2.5 pl-10 pr-4 text-xs font-medium text-slate-100 outline-none placeholder:text-slate-600 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500/30 transition [color-scheme:dark]"
-                  />
-                </div>
-              </div>
+              <Field label="Full name">
+                <input
+                  type="text"
+                  required
+                  autoComplete="name"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  className={inputClass}
+                />
+              </Field>
             )}
-
-            <div className="space-y-1 text-left">
-              <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                Email Address
-              </label>
-              <div className="relative flex items-center">
-                <Mail size={15} className="absolute left-3.5 text-slate-500" />
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="sanodiyalucky@gmail.com"
-                  className="w-full rounded-xl border border-white/10 bg-slate-950/70 py-2.5 pl-10 pr-4 text-xs font-medium text-slate-100 outline-none placeholder:text-slate-600 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500/30 transition [color-scheme:dark]"
-                />
-              </div>
-            </div>
-
-            <div className="space-y-1 text-left">
-              <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                Password
-              </label>
-              <div className="relative flex items-center">
-                <Lock size={15} className="absolute left-3.5 text-slate-500" />
-                <input
-                  type="password"
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••"
-                  className="w-full rounded-xl border border-white/10 bg-slate-950/70 py-2.5 pl-10 pr-4 text-xs font-medium text-slate-100 outline-none placeholder:text-slate-600 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500/30 transition [color-scheme:dark]"
-                />
-              </div>
-            </div>
-
-            <button
-              type="submit"
-              disabled={loading}
-              className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-purple-600 via-indigo-600 to-indigo-500 hover:from-purple-500 hover:to-indigo-400 py-3 text-xs font-bold uppercase tracking-wider text-white shadow-lg shadow-purple-950/50 disabled:cursor-not-allowed disabled:opacity-40 transition mt-2"
-            >
-              {loading ? (
-                <DotWaveSpinner />
-              ) : (
-                <>
-                  {isSignUp ? "Create Account" : "Sign In"}
-                  <ArrowRight size={14} />
-                </>
-              )}
-            </button>
+            <Field label="Email">
+              <input
+                type="email"
+                required
+                autoComplete="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@example.com"
+                className={inputClass}
+              />
+            </Field>
+            <Field label="Password" hint={isSignUp ? "At least 6 characters." : undefined}>
+              <input
+                type="password"
+                required
+                autoComplete={isSignUp ? "new-password" : "current-password"}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className={inputClass}
+              />
+            </Field>
+            <Button type="submit" disabled={loading} className="w-full">
+              {loading ? <DotWaveSpinner /> : isSignUp ? "Create account" : "Sign in"}
+            </Button>
           </form>
 
-          {/* Divider */}
-          <div className="my-4 flex items-center gap-3">
-            <div className="h-[1px] flex-1 bg-white/[0.08]" />
-            <span className="text-[10px] uppercase font-bold text-slate-500">
-              or
-            </span>
-            <div className="h-[1px] flex-1 bg-white/[0.08]" />
+          <div className="my-5 flex items-center gap-3 text-xs text-muted">
+            <span className="h-px flex-1 bg-line" /> or <span className="h-px flex-1 bg-line" />
           </div>
 
-          {/* Google Sign-In */}
-          <button
-            type="button"
-            onClick={handleGoogleSignIn}
-            disabled={loading}
-            className="flex w-full cursor-pointer items-center justify-center gap-2.5 rounded-xl border border-white/10 bg-white/[0.03] hover:bg-white/[0.06] hover:border-white/20 py-2.5 text-xs font-semibold text-slate-200 shadow-sm transition disabled:opacity-40"
-          >
-            <svg className="h-4 w-4" viewBox="0 0 24 24">
-              <path
-                fill="#EA4335"
-                d="M12 5c1.6 0 3 .6 4.1 1.7l3.1-3.1C17.3 1.8 14.8 1 12 1 7.5 1 3.7 3.6 1.9 7.3l3.7 2.9C6.5 7.3 9 5 12 5z"
-              />
-              <path
-                fill="#4285F4"
-                d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.5h6.5c-.3 1.5-1.1 2.8-2.4 3.7l3.7 2.9c2.2-2 3.7-5 3.7-8.8z"
-              />
-              <path
-                fill="#FBBC05"
-                d="M5.6 14.8c-.2-.7-.4-1.5-.4-2.8s.2-2.1.4-2.8L1.9 6.3C.7 8.7 0 10.3 0 12s.7 3.3 1.9 5.7l3.7-2.9z"
-              />
-              <path
-                fill="#34A853"
-                d="M12 23c3.2 0 6-1.1 8-3l-3.7-2.9c-1.1.7-2.5 1.2-4.3 1.2-3 0-5.5-2.3-6.4-5.2L1.9 16C3.7 19.7 7.5 23 12 23z"
-              />
+          <Button variant="secondary" onClick={handleGoogleSignIn} disabled={loading} className="w-full">
+            <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden>
+              <path fill="#EA4335" d="M12 5c1.6 0 3 .6 4.1 1.7l3.1-3.1C17.3 1.8 14.8 1 12 1 7.5 1 3.7 3.6 1.9 7.3l3.7 2.9C6.5 7.3 9 5 12 5z" />
+              <path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.5h6.5c-.3 1.5-1.1 2.8-2.4 3.7l3.7 2.9c2.2-2 3.7-5 3.7-8.8z" />
+              <path fill="#FBBC05" d="M5.6 14.8c-.2-.7-.4-1.5-.4-2.8s.2-2.1.4-2.8L1.9 6.3C.7 8.7 0 10.3 0 12s.7 3.3 1.9 5.7l3.7-2.9z" />
+              <path fill="#34A853" d="M12 23c3.2 0 6-1.1 8-3l-3.7-2.9c-1.1.7-2.5 1.2-4.3 1.2-3 0-5.5-2.3-6.4-5.2L1.9 16C3.7 19.7 7.5 23 12 23z" />
             </svg>
-            <span>Continue with Google</span>
-          </button>
+            Continue with Google
+          </Button>
 
-          {/* Sign Up / Sign In Toggle */}
-          <p className="mt-4 text-center text-xs text-slate-400">
-            {isSignUp ? "Already have an account?" : "Don't have an account?"}{" "}
+          <p className="mt-6 text-center text-sm text-muted">
+            {isSignUp ? "Already have an account?" : "New to HireReady?"}{" "}
             <button
               type="button"
               onClick={() => {
                 setIsSignUp(!isSignUp);
                 setError("");
               }}
-              className="font-bold text-indigo-400 hover:text-indigo-300 transition cursor-pointer"
+              className="cursor-pointer font-medium text-brand hover:underline"
             >
-              {isSignUp ? "Sign In" : "Sign Up"}
+              {isSignUp ? "Sign in" : "Create an account"}
             </button>
           </p>
         </div>
-      </div>
-
-      {/* Footer */}
-      <footer className="relative z-10 mx-auto w-full max-w-md pb-2 text-center">
-        <p className="flex items-center justify-center gap-1.5 text-[10px] text-slate-600">
-          <ShieldCheck size={12} className="text-emerald-500/70" />
-          End-to-end encrypted session authentication
-        </p>
-      </footer>
+      </main>
     </div>
   );
 }

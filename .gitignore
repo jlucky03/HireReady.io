@@ -50,3 +50,5 @@ coverage/
 # ==========================
 .DS_Store
 Thumbs.db
+# Generated test reports
+integration-summary.json

@@ -3,6 +3,7 @@ import crypto from "crypto";
 import Payment from "../models/Payment.js";
 import User from "../models/User.js";
 import { logAction } from "../utils/auditLogger.js";
+import { safeEqual } from "../utils/security.js";
 
 const getRazorpay = () =>
   new Razorpay({
@@ -86,7 +87,7 @@ export const verifyCreditPayment = async (req, res) => {
       .update(body)
       .digest("hex");
 
-    if (expectedSignature !== razorpay_signature) {
+    if (!safeEqual(expectedSignature, razorpay_signature)) {
       return res.status(400).json({
         message: "Payment verification failed.",
       });
@@ -148,21 +149,29 @@ const lockedPayment = await Payment.findOneAndUpdate(
       });
     }
 
+    // Mark the payment paid FIRST, conditionally. Only one request can move it
+    // from "processing" to "paid", so credits can never be added twice — even if
+    // a stale "processing" lock is re-acquired after a crash.
+    const paidPayment = await Payment.findOneAndUpdate(
+      { _id: lockedPayment._id, status: "processing" },
+      { $set: { status: "paid", paidAt: new Date() } },
+      { new: true }
+    );
+
+    if (!paidPayment) {
+      const freshUser = await User.findById(req.user._id).select("credits");
+      return res.status(200).json({
+        status: "success",
+        message: "Payment is already being processed.",
+        credits: freshUser?.credits ?? req.user.credits,
+      });
+    }
+
     const updatedUser = await User.findByIdAndUpdate(
       req.user._id,
-      {
-        $inc: {
-          credits: lockedPayment.credits,
-        },
-      },
-      {
-        new: true,
-      }
+      { $inc: { credits: paidPayment.credits } },
+      { new: true }
     ).select("credits");
-
- lockedPayment.status = "paid";
-lockedPayment.paidAt = new Date();
-await lockedPayment.save();
 
 await logAction({
   req,

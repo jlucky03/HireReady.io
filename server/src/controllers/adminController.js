@@ -3,7 +3,11 @@ import User from "../models/User.js";
 import Interview from "../models/Interview.js";
 import Payment from "../models/Payment.js";
 import { getRedisClient } from "../config/redis.js";
-import { getRabbitChannel, publishEvaluationJob } from "../config/rabbitmq.js";
+import { getRabbitChannel } from "../config/rabbitmq.js";
+import { runEvaluation } from "../services/evaluationRunner.js";
+import { escapeRegex } from "../utils/security.js";
+
+const MAX_ADMIN_CREDITS = 10000;
 import AuditLog from "../models/AuditLog.js";
 import { logAction } from "../utils/auditLogger.js";
 const mongoStates = {
@@ -60,7 +64,8 @@ export const getAdminOverview = async (req, res) => {
 
 export const getAdminUsers = async (req, res) => {
   try {
-   const search = req.query.search || "";
+    // Escaped so search text is matched literally (no regex injection / slow patterns).
+    const search = escapeRegex(String(req.query.search || "").slice(0, 100));
 
     const query = {
       role: "user",
@@ -89,11 +94,11 @@ export const getAdminUsers = async (req, res) => {
 
 export const updateUserCredits = async (req, res) => {
   try {
-    const { credits } = req.body;
+    const { credits, reason } = req.body;
 
-    if (typeof credits !== "number" || credits < 0) {
+    if (!Number.isInteger(credits) || credits < 0 || credits > MAX_ADMIN_CREDITS) {
       return res.status(400).json({
-        message: "Credits must be a valid non-negative number.",
+        message: `Credits must be a whole number between 0 and ${MAX_ADMIN_CREDITS}.`,
       });
     }
 
@@ -111,6 +116,7 @@ if (targetUser.role === "admin") {
   });
 }
 
+const previousCredits = targetUser.credits;
 targetUser.credits = credits;
 await targetUser.save();
 
@@ -121,8 +127,10 @@ await logAction({
   entityId: targetUser._id,
   targetUser: targetUser._id,
   metadata: {
+    previousCredits,
     updatedCredits: credits,
     targetEmail: targetUser.email,
+    reason: typeof reason === "string" ? reason.trim().slice(0, 200) : "",
   },
 });
 
@@ -237,8 +245,7 @@ export const retryFailedInterviewEvaluation = async (req, res) => {
 
     await interview.save();
 
-    await publishEvaluationJob({
-      interviewId: interview._id.toString(),
+    const result = await runEvaluation(interview._id, {
       userId: interview.user?.toString(),
       retry: true,
       triggeredBy: "admin",
@@ -253,13 +260,25 @@ export const retryFailedInterviewEvaluation = async (req, res) => {
   metadata: {
     topic: interview.topic,
     difficulty: interview.difficulty,
+    outcome: result.status,
   },
 });
 
-    return res.status(202).json({
-      message: "Evaluation retry queued successfully.",
+    if (result.status === "failed") {
+      return res.status(502).json({
+        message: "The evaluation failed again. Check the AI service and retry.",
+        interviewId: interview._id,
+        status: "failed",
+      });
+    }
+
+    return res.status(result.status === "queued" ? 202 : 200).json({
+      message:
+        result.status === "queued"
+          ? "Evaluation retry queued successfully."
+          : "Evaluation completed successfully.",
       interviewId: interview._id,
-      status: "evaluating",
+      status: result.status === "queued" ? "evaluating" : "completed",
     });
   } catch (err) {
     return res.status(500).json({

@@ -1,20 +1,86 @@
 import { useState, useEffect, useRef, useCallback } from "react";
-import {
-  Mic,
-  MicOff,
-  Volume2,
-  ArrowRight,
-  MessageSquare,
-  Headphones,
-  AlertTriangle,
-  ShieldCheck,
-  Radio,
-  Square,
-} from "lucide-react";
+import { AlertTriangle, ArrowRight, ChevronDown, Info, Mic, MicOff, Square, Volume2 } from "lucide-react";
 import { useAuthStore } from "./store/authStore";
-import { apiUrl } from "./config/api";
+import { authFetch } from "./config/api";
 import { useVoiceInput } from "./hooks/useVoiceInput";
+import { SPEECH_LANGUAGES, pickDefaultSpeechLang } from "./hooks/speechUtils";
+import {
+  LIVE_RULES,
+  canAutoSend,
+  countWords,
+  countdownSecondsLeft,
+  hasNewSpeech,
+  keepWaitingForSpeech,
+  liveStatusLabel,
+  pauseThresholdFor,
+  speechFallbackMs,
+} from "./hooks/liveConversation";
 import { DotWaveSpinner } from "./components/Spinners";
+import { Button, Notice } from "./components/ui";
+import { textareaClass } from "./components/uiStyles";
+import { appendExchange, buildConversation } from "./utils/interviewConversation";
+
+const SPEECH_LANG_STORAGE_KEY = "hireready_speech_lang";
+const LIVE_MODE_STORAGE_KEY = "hireready_live_mode";
+
+// Live conversation is on by default; the candidate's choice is remembered.
+const readSavedLiveMode = () => {
+  try {
+    return localStorage.getItem(LIVE_MODE_STORAGE_KEY) !== "off";
+  } catch {
+    return true;
+  }
+};
+
+// Older versions stored the whole session here, which could restore the wrong
+// interview. The server is now the source of truth; only unsent drafts are local.
+const LEGACY_SESSION_KEYS = [
+  "intervyo_active_id",
+  "intervyo_current_step",
+  "intervyo_current_question",
+  "intervyo_active_topic",
+  "intervyo_active_difficulty",
+];
+
+const clearLegacySessionKeys = () => {
+  try {
+    LEGACY_SESSION_KEYS.forEach((key) => localStorage.removeItem(key));
+  } catch {
+    // storage unavailable
+  }
+};
+
+// Unsent answer drafts, one per interview question, so a refresh does not lose typing.
+const draftKey = (interviewId, questionIndex) =>
+  `hireready_draft:${interviewId}:${questionIndex}`;
+
+const readDraft = (interviewId, questionIndex) => {
+  try {
+    return localStorage.getItem(draftKey(interviewId, questionIndex)) || "";
+  } catch {
+    return "";
+  }
+};
+
+const writeDraft = (interviewId, questionIndex, text) => {
+  try {
+    if (text.trim()) localStorage.setItem(draftKey(interviewId, questionIndex), text);
+    else localStorage.removeItem(draftKey(interviewId, questionIndex));
+  } catch {
+    // storage unavailable: drafts just won't survive a refresh
+  }
+};
+
+// authFetch() adds a fresh Firebase token; these are the remaining headers.
+const JSON_HEADERS = { "Content-Type": "application/json" };
+
+const readSavedSpeechLang = () => {
+  try {
+    return localStorage.getItem(SPEECH_LANG_STORAGE_KEY);
+  } catch {
+    return null; // storage blocked (private mode, etc.)
+  }
+};
 
 // Helper function to pick a natural English voice
 const getPleasantVoice = () => {
@@ -47,6 +113,8 @@ export default function InterviewRoom({
   resumedSession = null,
   company = "",
   useTrends = false,
+  mode = "standard",
+  skill = "",
   onExit,
   onFinished,
 }) {
@@ -57,47 +125,79 @@ export default function InterviewRoom({
     authUserRef.current = authUser;
   }, [authUser]);
 
-  const [currentStep, setCurrentStep] = useState(() => {
-    if (resumedSession?.completedSteps) {
-      return Math.min(Math.max(resumedSession.completedSteps + 1, 1), 5);
-    }
-    const savedStep = localStorage.getItem("intervyo_current_step");
-    const step = savedStep ? parseInt(savedStep, 10) : 1;
-    return Math.min(Math.max(step, 1), 5);
-  });
+  // Resuming an existing interview? Its state is loaded from the server, never from localStorage.
+  const resumeId = sessionId || resumedSession?._id || null;
 
-  const [question, setQuestion] = useState(() => {
-    if (resumedSession?.questions?.length) {
-      const stepIdx = (resumedSession.completedSteps || 1) - 1;
-      return (
-        resumedSession.questions[stepIdx]?.question ||
-        resumedSession.questions[0]?.question ||
-        "Resuming your interview..."
-      );
-    }
-    return (
-      localStorage.getItem("intervyo_current_question") ||
-      "Initializing your secure voice interview..."
-    );
-  });
+  const [activeId, setActiveId] = useState(resumeId);
+  const [questionIndex, setQuestionIndex] = useState(0); // 0-based, as stored on the server
+  const [totalQuestions, setTotalQuestions] = useState(5);
+  const [question, setQuestion] = useState(
+    resumeId ? "Restoring your interview..." : "Initializing your secure voice interview..."
+  );
+  const currentStep = questionIndex + 1;
 
-  const [activeId, setActiveId] = useState(() => {
-    return sessionId || resumedSession?._id || localStorage.getItem("intervyo_active_id") || null;
-  });
-
-  const [transcript, setTranscript] = useState("");
+  const [transcript, setTranscript] = useState(""); // the answer being typed or spoken
+  // Earlier questions and answers of this interview, shown above the current question.
+  const [conversation, setConversation] = useState([]);
+  const conversationListRef = useRef(null);
   const [submitting, setSubmitting] = useState(false);
   const [aiSpeaking, setAiSpeaking] = useState(false);
   const [networkError, setNetworkError] = useState("");
+  const [infoNotice, setInfoNotice] = useState("");
+
+  // ── Live conversation: pause → visible countdown → auto-send → question spoken → mic resumes ──
+  const [liveMode, setLiveMode] = useState(readSavedLiveMode);
+  const [countdown, setCountdown] = useState(null); // { endsAt, words } while an auto-send is pending
+  const [countdownNow, setCountdownNow] = useState(0);
+  const liveModeRef = useRef(liveMode);
+  const countdownRef = useRef(null);
+  const countdownTimerRef = useRef(null);
+  const sendNowRef = useRef(() => {});
+  // Synchronous guards (state updates are async, timers and speech events are not).
+  const sendingRef = useRef(false); // an auto-send is collecting the final text / submitting
+  const submitInFlightRef = useRef(false); // any submit request is running
+  const exitingRef = useRef(false);
+  const speechTokenRef = useRef(0); // identifies the current interviewer utterance
+  const speechFallbackTimerRef = useRef(null);
+
+  const clearCountdown = useCallback(() => {
+    clearTimeout(countdownTimerRef.current);
+    countdownTimerRef.current = null;
+    countdownRef.current = null;
+    setCountdown(null);
+  }, []);
+
+  // Called by the voice hook after a silence: start the countdown if the answer is real.
+  const handleSpeechPause = useCallback((text) => {
+    if (!liveModeRef.current || exitingRef.current || sendingRef.current || submitInFlightRef.current) return;
+    if (countdownRef.current || !canAutoSend(text)) return;
+    const startedAt = Date.now();
+    countdownRef.current = { endsAt: startedAt + LIVE_RULES.countdownMs, words: countWords(text) };
+    setCountdown(countdownRef.current);
+    setCountdownNow(startedAt);
+    countdownTimerRef.current = setTimeout(() => sendNowRef.current(), LIVE_RULES.countdownMs);
+  }, []);
 
   const isMounted = useRef(true);
   const hasStartedRef = useRef(false);
+  // Drafts are saved only after the real question is known, so a placeholder
+  // render can never overwrite a saved draft.
+  const draftReadyRef = useRef(false);
+
+  // App passes inline callbacks; keep the latest without re-running effects.
+  const onFinishedRef = useRef(onFinished);
+  useEffect(() => {
+    onFinishedRef.current = onFinished;
+  }, [onFinished]);
 
   const utteranceRef = useRef(null);
   const lastSpokenTextRef = useRef("");
 
   // Stop AI speech synthesis safely
   const stopAiSpeaking = useCallback(() => {
+    // A stopped utterance must not trigger the automatic microphone restart.
+    speechTokenRef.current += 1;
+    clearTimeout(speechFallbackTimerRef.current);
     if (typeof window !== "undefined" && window.speechSynthesis) {
       window.speechSynthesis.cancel();
     }
@@ -114,20 +214,93 @@ export default function InterviewRoom({
         window.speechSynthesis.cancel();
         setAiSpeaking(false);
       }
+      if (countdownRef.current && hasNewSpeech(countdownRef.current.words, text)) clearCountdown();
       setTranscript(text);
     }
-  }, []);
+  }, [clearCountdown]);
 
-  const { isListening: isRecording, toggleListening: toggleVoiceCapture } =
-    useVoiceInput(handleTranscriptChange);
+  const [speechLang, setSpeechLang] = useState(() =>
+    pickDefaultSpeechLang(
+      readSavedSpeechLang(),
+      typeof navigator !== "undefined" ? navigator.language : ""
+    )
+  );
 
-  const isRecordingRef = useRef(isRecording);
-  const toggleVoiceCaptureRef = useRef(toggleVoiceCapture);
-
+  // The voice hook reads the current answer when the mic starts, so typed text is kept.
+  const transcriptRef = useRef(transcript);
   useEffect(() => {
-    isRecordingRef.current = isRecording;
-    toggleVoiceCaptureRef.current = toggleVoiceCapture;
-  }, [isRecording, toggleVoiceCapture]);
+    transcriptRef.current = transcript;
+  }, [transcript]);
+  const getCurrentTranscript = useCallback(() => transcriptRef.current, []);
+
+  const {
+    isSupported: voiceSupported,
+    isListening: isRecording,
+    error: voiceError,
+    start: startVoiceCapture,
+    stopAndFlush,
+    toggle: toggleVoiceCapture,
+    clearError: clearVoiceError,
+    restartPauseTimer,
+  } = useVoiceInput({
+    onTranscript: handleTranscriptChange,
+    getCurrentText: getCurrentTranscript,
+    lang: speechLang,
+    // Live conversation only: detect the end of an answer and allow long thinking pauses.
+    onPause: liveMode ? handleSpeechPause : undefined,
+    getPauseMs: pauseThresholdFor,
+    restartLimit: liveMode ? LIVE_RULES.restartLimit : undefined,
+  });
+
+  // After the interviewer finishes speaking: listen again, but only when nothing else is going on.
+  const resumeListeningAfterSpeech = useCallback(() => {
+    if (!isMounted.current || !liveModeRef.current || exitingRef.current) return;
+    if (sendingRef.current || submitInFlightRef.current || !draftReadyRef.current || !voiceSupported) return;
+    startVoiceCapture();
+  }, [voiceSupported, startVoiceCapture]);
+
+  // "Keep talking": cancel this countdown and measure silence again from now, so staying
+  // quiet still leads to a new countdown later (new speech restarts the timer as usual).
+  const keepTalking = () => {
+    clearCountdown();
+    restartPauseTimer();
+  };
+
+  // Barge-in ("Talk now", live mode only): stop the interviewer and listen right away for the
+  // current question. stopAiSpeaking invalidates the interrupted speech, so its end event and
+  // safety timer can no longer resume or restart anything; pause → countdown → send follows.
+  const interruptInterviewer = () => {
+    stopAiSpeaking();
+    resumeListeningAfterSpeech();
+  };
+
+  const handleLiveModeChange = (enabled) => {
+    liveModeRef.current = enabled;
+    setLiveMode(enabled);
+    if (!enabled) clearCountdown();
+    try {
+      localStorage.setItem(LIVE_MODE_STORAGE_KEY, enabled ? "on" : "off");
+    } catch {
+      // Preference just won't be remembered.
+    }
+  };
+
+  // Ticking display for the countdown.
+  useEffect(() => {
+    if (!countdown) return undefined;
+    const id = setInterval(() => setCountdownNow(Date.now()), 200);
+    return () => clearInterval(id);
+  }, [countdown]);
+
+  const handleSpeechLangChange = (e) => {
+    const nextLang = e.target.value;
+    setSpeechLang(nextLang);
+    try {
+      localStorage.setItem(SPEECH_LANG_STORAGE_KEY, nextLang);
+    } catch {
+      // Preference just won't be remembered.
+    }
+  };
 
   // Pre-load voices on mount
   useEffect(() => {
@@ -142,12 +315,54 @@ export default function InterviewRoom({
   }, []);
 
   // Text-to-Speech Engine
-  const speakText = useCallback((text) => {
-    if (typeof window === "undefined" || !window.speechSynthesis || !text) return;
+  // onDone runs once when the utterance has finished (end, error or the safety timer), unless
+  // the speech was stopped or replaced first. Live conversation uses it to resume listening.
+  // The end of speech is the normal trigger. The safety timer only covers browsers that never
+  // report it: it waits for speech to start, then for the estimated speaking time from the
+  // real start, and longer (bounded) while the browser still reports speaking.
+  const speakText = useCallback((text, onDone) => {
+    if (!text) return;
+    if (typeof window === "undefined" || !window.speechSynthesis) {
+      if (onDone) setTimeout(onDone, 0); // nothing to wait for
+      return;
+    }
 
     if (window.speechSynthesis.speaking && lastSpokenTextRef.current === text) {
       return;
     }
+
+    speechTokenRef.current += 1;
+    const token = speechTokenRef.current;
+    const isCurrent = () => token === speechTokenRef.current; // false once stopped or replaced
+    const finish = () => {
+      if (!isCurrent()) return; // stopped or replaced: no auto-resume
+      speechTokenRef.current += 1;
+      clearTimeout(speechFallbackTimerRef.current);
+      if (isMounted.current) {
+        setAiSpeaking(false);
+        lastSpokenTextRef.current = "";
+      }
+      onDone?.();
+    };
+
+    let startedAt = 0;
+    const armSafetyTimer = (ms) => {
+      clearTimeout(speechFallbackTimerRef.current);
+      speechFallbackTimerRef.current = setTimeout(safetyCheck, ms);
+    };
+    const safetyCheck = () => {
+      if (!isCurrent()) return;
+      const waiting = keepWaitingForSpeech({
+        text,
+        started: startedAt > 0,
+        stillSpeaking: Boolean(window.speechSynthesis.speaking),
+        msSinceStart: Date.now() - startedAt,
+      });
+      if (waiting) return armSafetyTimer(LIVE_RULES.speechRecheckMs);
+      window.speechSynthesis.cancel(); // no interviewer audio may continue under an open microphone
+      finish();
+    };
+    armSafetyTimer(LIVE_RULES.speechStartTimeoutMs); // replaced by the speaking-time timer on start
 
     window.speechSynthesis.cancel();
     lastSpokenTextRef.current = text;
@@ -159,24 +374,17 @@ export default function InterviewRoom({
     utterance.pitch = 1.02;
 
     utterance.onstart = () => {
+      if (!isCurrent()) return;
+      startedAt = Date.now();
       if (isMounted.current) setAiSpeaking(true);
+      armSafetyTimer(speechFallbackMs(text)); // measured from the real start of speech
     };
 
-    utterance.onend = () => {
-      if (isMounted.current) {
-        setAiSpeaking(false);
-        lastSpokenTextRef.current = "";
-      }
-    };
-
-    utterance.onerror = () => {
-      if (isMounted.current) {
-        setAiSpeaking(false);
-        lastSpokenTextRef.current = "";
-      }
-    };
+    utterance.onend = finish;
+    utterance.onerror = finish;
 
     const executeSpeech = () => {
+      if (!isCurrent()) return; // a late "voices loaded" event must not speak an old question
       const selectedVoice = getPleasantVoice();
       if (selectedVoice) {
         utterance.voice = selectedVoice;
@@ -196,12 +404,14 @@ export default function InterviewRoom({
 
   // User mic interrupt action
   const handleToggleMicWithInterrupt = () => {
+    clearCountdown();
     stopAiSpeaking();
     toggleVoiceCapture();
   };
 
   // Text typing interrupt action
   const handleTextareaChange = (e) => {
+    clearCountdown();
     stopAiSpeaking();
     setTranscript(e.target.value);
   };
@@ -211,15 +421,17 @@ export default function InterviewRoom({
     setNetworkError("");
 
     try {
-      const token = localStorage.getItem("token") || "dev-test-token-12345";
-
-      const response = await fetch(apiUrl("/api/interviews/start"), {
+      const response = await authFetch("/api/interviews/start", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ topic, difficulty, ...(useTrends && { useTrends: true }), ...(company && { company }) }),
+        headers: JSON_HEADERS,
+        body: JSON.stringify({
+          topic,
+          difficulty,
+          ...(mode && mode !== "resume" && { mode }),
+          ...(skill && { skill }),
+          ...(useTrends && { useTrends: true }),
+          ...(company && { company }),
+        }),
       });
 
       const data = await response.json();
@@ -237,9 +449,13 @@ export default function InterviewRoom({
         const firstQ = data.question || data.questions?.[0]?.question;
         const newId = data.interviewId || data._id;
 
+        draftReadyRef.current = true;
         setActiveId(newId);
+        setConversation([]);
+        setTotalQuestions(data.totalQuestions || 5); // depends on the mode (e.g. quick = 3)
+        setQuestionIndex(0);
         setQuestion(firstQ);
-        speakText(firstQ);
+        speakText(firstQ, resumeListeningAfterSpeech);
       } else {
         throw new Error(data.message || "Failed to initialize interview session.");
       }
@@ -249,137 +465,195 @@ export default function InterviewRoom({
         setQuestion("Unable to start interview session.");
       }
     }
-  }, [topic, difficulty, company, useTrends, setUser, speakText]);
+  }, [topic, difficulty, company, useTrends, mode, skill, setUser, speakText, resumeListeningAfterSpeech]);
 
-  // Session mount / resume
+  // Earlier exchanges come from the server's interview record, so a refresh or resume
+  // shows the same history. If this fails the interview still works, just without history.
+  const loadConversation = useCallback(async (interviewId, currentIndex) => {
+    try {
+      const res = await authFetch(`/api/interviews/${interviewId}`, { headers: JSON_HEADERS });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (isMounted.current) setConversation(buildConversation(data.questions, currentIndex));
+    } catch {
+      // History is optional; the current question is already shown.
+    }
+  }, []);
+
+  // Show exactly what the server says is current. If the interview can no
+  // longer take answers (evaluating / completed / failed), open the report.
+  const applyServerState = useCallback(
+    async (state) => {
+      if (!state?.interviewId) return;
+      setActiveId(state.interviewId);
+      setTotalQuestions(state.totalQuestions || 5);
+
+      if (!state.currentQuestion) {
+        let report = { _id: state.interviewId, status: state.status };
+        try {
+          const res = await authFetch(`/api/interviews/${state.interviewId}`, {
+            headers: JSON_HEADERS,
+          });
+          if (res.ok) report = await res.json();
+        } catch {
+          // The report page polls for the latest status itself.
+        }
+        if (isMounted.current) onFinishedRef.current?.(report);
+        return;
+      }
+
+      draftReadyRef.current = true;
+      setQuestionIndex(state.questionIndex);
+      setQuestion(state.currentQuestion);
+      loadConversation(state.interviewId, state.questionIndex);
+
+      if (state.awaitingNextQuestion) {
+        // Answer already saved on the server; only the next question is missing.
+        setTranscript(state.savedAnswer || "");
+        setInfoNotice("Your answer to this question is saved. Press Submit to continue.");
+      } else {
+        setTranscript(readDraft(state.interviewId, state.questionIndex));
+        setTimeout(() => {
+          if (isMounted.current) speakText(state.currentQuestion, resumeListeningAfterSpeech);
+        }, 400);
+      }
+    },
+    [speakText, loadConversation, resumeListeningAfterSpeech]
+  );
+
+  const restoreSession = useCallback(
+    async (interviewId) => {
+      try {
+        const res = await authFetch(`/api/interviews/${interviewId}/state`, {
+          headers: JSON_HEADERS,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!isMounted.current) return;
+        if (!res.ok) throw new Error(data.message || "Could not restore this interview.");
+        await applyServerState(data);
+      } catch (err) {
+        if (isMounted.current) {
+          setNetworkError(err.message || "Could not restore this interview.");
+          setQuestion("Unable to restore this interview.");
+        }
+      }
+    },
+    [applyServerState]
+  );
+
+  // Session mount: resume from the server, or start a brand-new interview.
   useEffect(() => {
     isMounted.current = true;
+    clearLegacySessionKeys();
 
-    if (resumedSession && resumedSession._id) {
-      setActiveId(resumedSession._id);
-      const stepIdx = Math.max((resumedSession.completedSteps || 1) - 1, 0);
-      const resumeQuestion =
-        resumedSession.questions?.[stepIdx]?.question ||
-        resumedSession.questions?.[0]?.question ||
-        question;
-
-      setQuestion(resumeQuestion);
-      setCurrentStep(stepIdx + 1);
-
-      const timer = setTimeout(() => {
-        if (isMounted.current) speakText(resumeQuestion);
-      }, 500);
-
-      return () => clearTimeout(timer);
-    }
-
-    if (!localStorage.getItem("intervyo_active_id")) {
-      if (!hasStartedRef.current) {
-        hasStartedRef.current = true;
-        startVoiceSession();
-      }
-    } else {
-      const savedQ = localStorage.getItem("intervyo_current_question");
-      if (savedQ && lastSpokenTextRef.current !== savedQ) {
-        const timer = setTimeout(() => {
-          if (isMounted.current) {
-            speakText(savedQ);
-          }
-        }, 500);
-        return () => clearTimeout(timer);
-      }
+    if (resumeId) {
+      // Async fetch: state is only set after the server responds, not synchronously.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      restoreSession(resumeId);
+    } else if (!hasStartedRef.current) {
+      hasStartedRef.current = true;
+      startVoiceSession();
     }
 
     return () => {
       isMounted.current = false;
+      clearTimeout(countdownTimerRef.current);
+      clearTimeout(speechFallbackTimerRef.current);
       if (typeof window !== "undefined" && window.speechSynthesis) {
         window.speechSynthesis.cancel();
       }
     };
-  }, [resumedSession, startVoiceSession, speakText]);
+  }, [resumeId, restoreSession, startVoiceSession]);
 
-  // Sync to local storage
+  // Keep the newest exchange in view when the history grows.
   useEffect(() => {
-    if (activeId) {
-      localStorage.setItem("intervyo_active_id", activeId);
-    }
-    localStorage.setItem("intervyo_current_step", currentStep.toString());
-    localStorage.setItem("intervyo_current_question", question);
-  }, [activeId, currentStep, question]);
+    const list = conversationListRef.current;
+    if (list) list.scrollTop = list.scrollHeight;
+  }, [conversation.length]);
 
-  const clearSessionStorage = () => {
-    localStorage.removeItem("intervyo_active_id");
-    localStorage.removeItem("intervyo_current_step");
-    localStorage.removeItem("intervyo_current_question");
-    localStorage.removeItem("intervyo_active_topic");
-    localStorage.removeItem("intervyo_active_difficulty");
-  };
+  // Keep an unsent draft for the current question (survives refresh / pause).
+  useEffect(() => {
+    if (draftReadyRef.current && activeId) writeDraft(activeId, questionIndex, transcript);
+  }, [activeId, questionIndex, transcript]);
 
   // Submit Answer
-  const handleSubmitVoiceAnswer = async () => {
-    if (!transcript.trim() || isRecording) return;
+  // answerOverride: the final text from a live auto-send (the microphone is already stopped).
+  // A button click passes an event, so manual submits keep using the answer box.
+  const handleSubmitVoiceAnswer = async (answerOverride) => {
+    const liveSend = typeof answerOverride === "string";
+    const answerText = liveSend ? answerOverride : transcript;
+    if (!answerText.trim() || (!liveSend && isRecording) || submitting || submitInFlightRef.current || !activeId) return;
 
+    submitInFlightRef.current = true;
+    clearCountdown();
     stopAiSpeaking();
     setSubmitting(true);
     setNetworkError("");
+    setInfoNotice("");
+    const answeredIndex = questionIndex;
+    const answeredQuestion = question;
 
     try {
-      const token = localStorage.getItem("token") || "dev-test-token-12345";
-
-      const response = await fetch(apiUrl("/api/interviews/submit"), {
+      const response = await authFetch("/api/interviews/submit", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
+        headers: JSON_HEADERS,
         body: JSON.stringify({
-          answer: transcript,
+          answer: answerText,
           interviewId: activeId,
-          step: currentStep,
+          questionIndex: answeredIndex,
         }),
       });
 
-      const data = await response.json();
+      const data = await response.json().catch(() => ({}));
 
       if (!isMounted.current) return;
+
+      // Another request (second tab, late retry) already moved the interview on.
+      if (response.status === 409 && data.status === "out_of_sync" && data.state) {
+        await applyServerState(data.state);
+        if (isMounted.current) setInfoNotice(data.message);
+        return;
+      }
 
       if (!response.ok) {
         throw new Error(data.message || "Answer submission failed.");
       }
 
-      if (data.status === "evaluating") {
-        clearSessionStorage();
-        if (onFinished) {
-          onFinished({
-            _id: data.interviewId || activeId,
-            status: "evaluating",
-            isFinished: false,
-            score: null,
-            overallFeedback: "Your AI evaluation report is being generated...",
-          });
-        }
+      if (["evaluating", "completed", "failed"].includes(data.status)) {
+        writeDraft(activeId, answeredIndex, "");
+        onFinishedRef.current?.(
+          data.status === "completed"
+            ? data.interviewData || data
+            : {
+                _id: data.interviewId || activeId,
+                status: data.status,
+                isFinished: false,
+                score: null,
+                overallFeedback:
+                  data.status === "failed"
+                    ? data.message
+                    : "Your AI evaluation report is being generated...",
+              }
+        );
         return;
       }
 
-      if (data.status === "completed") {
-        clearSessionStorage();
-        if (onFinished) {
-          onFinished(data.interviewData || data.interview || data);
-        }
-        return;
+      const nextPrompt = data.nextQuestion || data.questionText;
+      if (!nextPrompt) {
+        throw new Error("The next question did not arrive. Please press Submit again.");
       }
 
-      const nextPrompt =
-        data.nextQuestion ||
-        "Can you elaborate further on the architectural tradeoffs of your decision?";
-
-      const nextStepNum = data.currentStep || currentStep + 1;
-
+      writeDraft(activeId, answeredIndex, "");
+      setConversation((previous) => appendExchange(previous, answeredQuestion, answerText));
       setQuestion(nextPrompt);
-      setCurrentStep(nextStepNum);
+      setQuestionIndex(
+        Number.isInteger(data.currentQuestionIndex) ? data.currentQuestionIndex : answeredIndex + 1
+      );
       setTranscript("");
 
-      setTimeout(() => speakText(nextPrompt), 300);
+      setTimeout(() => {
+        if (isMounted.current) speakText(nextPrompt, resumeListeningAfterSpeech);
+      }, 300);
     } catch (err) {
       if (isMounted.current) {
         setNetworkError(
@@ -387,258 +661,322 @@ export default function InterviewRoom({
         );
       }
     } finally {
+      submitInFlightRef.current = false;
       if (isMounted.current) {
         setSubmitting(false);
       }
     }
   };
 
+  // Live auto-send: stop listening, wait for the final words, then use the normal submit.
+  const sendLiveAnswer = async () => {
+    if (sendingRef.current || submitInFlightRef.current || exitingRef.current) return;
+    sendingRef.current = true;
+    clearCountdown();
+    try {
+      const finalText = await stopAndFlush();
+      if (!isMounted.current || exitingRef.current) return;
+      if (!canAutoSend(finalText)) {
+        if (liveModeRef.current) startVoiceCapture(); // too short: keep listening
+        return;
+      }
+      await handleSubmitVoiceAnswer(finalText);
+    } finally {
+      sendingRef.current = false;
+    }
+  };
+  useEffect(() => {
+    sendNowRef.current = sendLiveAnswer;
+  });
+
+  // "Read again": in live mode the microphone is stopped first (the answer so far is kept),
+  // so the interviewer's voice is never recorded, and listening resumes afterwards.
+  const readQuestionAgain = async () => {
+    clearCountdown();
+    if (liveMode && voiceSupported) {
+      if (isRecording) await stopAndFlush();
+      if (isMounted.current) speakText(question, resumeListeningAfterSpeech);
+      return;
+    }
+    speakText(question);
+  };
+
   // Exit Room Handler
+  // Pause: answers so far are already saved on the server; the unsent draft stays local.
   const handleCustomExit = async () => {
     const confirmed = window.confirm(
-      "Are you sure you want to pause this interview? Your progress will be saved in History so you can resume later."
+      "Pause this interview? Your answers so far are saved, and you can resume it later from History."
     );
     if (!confirmed) return;
 
+    exitingRef.current = true;
+    clearCountdown();
     stopAiSpeaking();
 
-    try {
-      if (activeId) {
-        const token = localStorage.getItem("token") || "dev-test-token-12345";
-        await fetch(apiUrl(`/api/interviews/${activeId}/abandon`), {
+    if (activeId) {
+      try {
+        const res = await authFetch(`/api/interviews/${activeId}/abandon`, {
           method: "PATCH",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({
-            lastStep: currentStep,
-            status: "abandoned",
-          }),
-        }).catch(() => {});
+          headers: JSON_HEADERS,
+        });
+        // 409 = interview already finished/evaluating, nothing to pause.
+        if (!res.ok && res.status !== 409) {
+          console.warn("Pause request failed with status", res.status);
+        }
+      } catch (err) {
+        console.warn("Could not pause the interview on the server:", err.message);
       }
-    } catch (e) {
-      console.warn("Could not save exit state to backend:", e);
-    } finally {
-      clearSessionStorage();
-      if (typeof onExit === "function") onExit();
     }
+
+    if (typeof onExit === "function") onExit();
   };
 
-  const progressPct = Math.min((currentStep / 5) * 100, 100);
+  const progressPct = Math.min((currentStep / totalQuestions) * 100, 100);
+  const sessionLabel = topic?.startsWith("RESUME_DATA_STREAM:") ? "Resume interview" : topic || "Interview";
 
   return (
-    <div className="h-screen max-h-screen bg-slate-950 text-slate-100 font-sans relative overflow-hidden flex flex-col justify-between p-4 sm:p-6 md:p-8">
-      {/* Background ambient glow */}
-      <div className="pointer-events-none fixed inset-0 overflow-hidden opacity-40">
-        <div className="absolute -top-40 -left-32 h-96 w-96 rounded-full bg-indigo-600/20 blur-[130px]" />
-        <div className="absolute top-1/3 -right-32 h-96 w-96 rounded-full bg-purple-600/20 blur-[130px]" />
-      </div>
+    <div className="flex min-h-screen flex-col bg-canvas text-ink">
+      {/* Header */}
+      <header className="border-b border-line bg-surface">
+        <div className="mx-auto flex h-14 max-w-5xl items-center justify-between gap-3 px-4 sm:px-6">
+          <div className="min-w-0">
+            <h1 className="truncate font-display text-[17px] font-semibold text-ink">{sessionLabel}</h1>
+            <p className="text-xs text-muted">
+              {(difficulty || "medium").charAt(0).toUpperCase() + (difficulty || "medium").slice(1)} level
+            </p>
+          </div>
+          <div className="flex shrink-0 items-center gap-4">
+            <span className="text-[13px] text-ink-2">
+              Question <span className="tabular font-semibold text-ink">{currentStep}</span> of{" "}
+              <span className="tabular">{totalQuestions}</span>
+            </span>
+            <Button variant="secondary" size="sm" onClick={handleCustomExit}>
+              Pause and exit
+            </Button>
+          </div>
+        </div>
+        <div className="h-1 w-full bg-subtle">
+          <div className="h-full bg-brand transition-all duration-500" style={{ width: `${progressPct}%` }} />
+        </div>
+      </header>
 
-      <div className="relative z-10 flex flex-col flex-1 max-w-6xl w-full mx-auto justify-between">
-        {/* Header */}
-        <header className="w-full">
-          <div className="flex items-center justify-between rounded-2xl border border-white/10 bg-white/5 p-4 backdrop-blur-xl">
-            <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-purple-600 shadow-md shadow-purple-900/30">
-                <Headphones size={18} className="text-white" />
-              </div>
-
-              <div className="space-y-0.5">
-                <div className="flex items-center gap-2">
-                  <h1 className="text-sm font-bold tracking-tight text-white">
-                    Live Technical Interview
-                  </h1>
-                  <span className="flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-400 border border-emerald-500/20">
-                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
-                    Active
-                  </span>
-                </div>
-
-                <p className="text-xs text-slate-400 truncate max-w-md">
-                  {topic?.startsWith("RESUME_DATA_STREAM:")
-                    ? "Resume Screening"
-                    : topic || "Adaptive screening"}
-                  {difficulty ? ` · ${difficulty}` : ""}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-4">
-              <div className="flex items-center gap-1.5 text-xs text-slate-400 font-medium">
-                <span>Question</span>
-                <span className="font-bold text-white text-sm">{currentStep}</span>
-                <span>/ 5</span>
-              </div>
-
+      <main className="mx-auto w-full max-w-5xl flex-1 space-y-4 px-4 py-6 sm:px-6">
+        {infoNotice && (
+          <Notice tone="info" className="flex items-center gap-2">
+            <Info size={15} className="shrink-0" /> <span>{infoNotice}</span>
+          </Notice>
+        )}
+        {networkError && (
+          <Notice tone="bad" className="flex items-center gap-2">
+            <AlertTriangle size={15} className="shrink-0" /> <span>{networkError}</span>
+          </Notice>
+        )}
+        {voiceError && (
+          <div role="alert">
+            <Notice tone="warn" className="flex items-center gap-2">
+              <MicOff size={15} className="shrink-0" />
+              <span className="flex-1">{voiceError.message}</span>
               <button
                 type="button"
-                onClick={handleCustomExit}
-                className="cursor-pointer rounded-xl border border-red-500/20 bg-red-500/10 px-3.5 py-1.5 text-xs font-bold uppercase tracking-wider text-red-400 hover:bg-red-500/20 transition"
+                onClick={clearVoiceError}
+                aria-label="Dismiss voice message"
+                className="cursor-pointer rounded px-1.5 hover:bg-warn/10"
               >
-                Exit Room
+                ✕
               </button>
-            </div>
-          </div>
-
-          <div className="mt-2.5 h-1 w-full overflow-hidden rounded-full bg-white/5">
-            <div
-              className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-purple-500 transition-all duration-500"
-              style={{ width: `${progressPct}%` }}
-            />
-          </div>
-        </header>
-
-        {networkError && (
-          <div className="my-2 flex items-center gap-2.5 rounded-xl border border-red-500/20 bg-red-500/10 px-4 py-2.5 text-xs text-red-300">
-            <AlertTriangle size={15} className="shrink-0" />
-            <span>{networkError}</span>
+            </Notice>
           </div>
         )}
 
-        {/* Main Screening Layout */}
-        <main className="my-auto grid grid-cols-1 md:grid-cols-2 gap-6 py-4">
-          {/* AI Question Section */}
-          <section className="relative flex flex-col justify-between rounded-3xl border border-white/10 bg-[#0B0F17]/85 p-6 backdrop-blur-xl shadow-2xl">
-            <div className="space-y-4">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-500/15 text-indigo-300">
-                    <MessageSquare size={14} />
-                  </span>
-                  <span className="text-[11px] font-bold uppercase tracking-widest text-indigo-300">
-                    AI Interviewer
-                  </span>
-                </div>
+        {/* Conversation so far */}
+        {conversation.length > 0 && (
+          <details open className="group rounded-xl border border-line bg-surface shadow-card">
+            <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-5 py-3 text-[13px] font-medium text-ink-2 hover:text-ink">
+              <span>
+                Conversation so far <span className="tabular text-muted">({conversation.length})</span>
+              </span>
+              <ChevronDown size={16} className="text-muted transition-transform group-open:rotate-180" aria-hidden />
+            </summary>
+            <ol ref={conversationListRef} className="max-h-72 space-y-4 overflow-y-auto border-t border-line px-5 py-4" aria-label="Earlier questions and answers">
+              {conversation.map((entry, i) => (
+                <li key={i} className="space-y-1.5">
+                  <p className="text-[13px] leading-relaxed text-ink">
+                    <span className="mr-1.5 font-medium text-brand">Interviewer</span>
+                    {entry.question}
+                  </p>
+                  <p className="whitespace-pre-line rounded-lg bg-subtle px-3 py-2 text-[13px] leading-relaxed text-ink-2">
+                    <span className="mr-1.5 font-medium text-ink">You</span>
+                    {entry.answer}
+                  </p>
+                </li>
+              ))}
+            </ol>
+          </details>
+        )}
 
-                {aiSpeaking && (
-                  <button
-                    type="button"
-                    onClick={stopAiSpeaking}
-                    className="flex items-center gap-1.5 rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1 text-[11px] font-semibold text-red-400 hover:bg-red-500/20 transition cursor-pointer"
-                  >
-                    <Square size={11} className="fill-current" /> Stop AI Voice
-                  </button>
+        {/* Question */}
+        <section className="rounded-xl border border-line border-l-[3px] border-l-brand bg-surface p-6 shadow-card sm:p-7">
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-[13px] font-medium text-brand">Interviewer · question {currentStep}</span>
+            {aiSpeaking ? (
+              <div className="flex items-center gap-1.5">
+                {liveMode && voiceSupported && (
+                  <Button size="sm" onClick={interruptInterviewer}>
+                    <Mic size={14} /> Talk now
+                  </Button>
                 )}
+                <Button variant="ghost" size="sm" onClick={stopAiSpeaking}>
+                  <Square size={12} className="fill-current" /> Stop reading
+                </Button>
               </div>
+            ) : (
+              <Button variant="ghost" size="sm" onClick={readQuestionAgain}>
+                <Volume2 size={14} /> Read again
+              </Button>
+            )}
+          </div>
+          <p className="mt-3 text-pretty font-display text-[22px] font-medium leading-snug text-ink sm:text-[26px]">{question}</p>
+          {aiSpeaking && (
+            <p className="mt-3 flex items-center gap-1.5 text-xs text-brand">
+              <Volume2 size={13} />
+              {liveMode && voiceSupported
+                ? "Reading the question aloud. The microphone is off until it finishes; press Talk now to answer straight away."
+                : "Reading the question aloud. Start speaking or typing to interrupt."}
+            </p>
+          )}
+        </section>
 
-              <h2 className="text-pretty text-lg sm:text-xl font-bold leading-relaxed tracking-tight text-white">
-                “{question}”
-              </h2>
-            </div>
-
-            <div className="mt-6 flex items-center justify-between rounded-xl border border-white/5 bg-slate-950/60 p-3">
-              <div className="flex items-center gap-2 text-xs text-slate-300">
-                <Volume2
-                  size={16}
-                  className={
-                    aiSpeaking
-                      ? "text-indigo-400 animate-pulse"
-                      : "text-slate-600"
-                  }
+        {/* Answer */}
+        <section className="rounded-xl border border-line bg-surface p-6 shadow-card sm:p-7">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="text-[13px] font-medium text-muted">Your answer</span>
+              <label
+                className={`flex items-center gap-2 text-xs ${voiceSupported ? "cursor-pointer text-ink-2" : "cursor-not-allowed text-muted"}`}
+                title={voiceSupported ? "Answers are sent automatically after a short pause" : "Needs speech recognition (Chrome or Edge)"}
+              >
+                <input
+                  type="checkbox"
+                  role="switch"
+                  checked={liveMode && voiceSupported}
+                  disabled={!voiceSupported}
+                  onChange={(e) => handleLiveModeChange(e.target.checked)}
+                  className="h-4 w-4 cursor-pointer accent-[#0f6b5f] disabled:cursor-not-allowed"
                 />
-                <span className="font-medium text-xs">
-                  {aiSpeaking
-                    ? "AI is reading question (Speak or type to answer)..."
-                    : "Ready for your answer"}
+                Live conversation
+              </label>
+              {liveMode && voiceSupported && (
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-brand-tint px-2 py-0.5 text-xs font-medium text-brand" aria-live="polite">
+                  <span className={`h-1.5 w-1.5 rounded-full ${isRecording ? "animate-pulse bg-bad" : "bg-brand"}`} aria-hidden />
+                  {liveStatusLabel({ liveMode, countdownActive: Boolean(countdown), submitting, aiSpeaking, isRecording })}
                 </span>
-              </div>
-
-              {!aiSpeaking && (
-                <button
-                  type="button"
-                  onClick={() => speakText(question)}
-                  className="cursor-pointer rounded-lg border border-indigo-500/20 bg-indigo-500/10 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-indigo-300 hover:bg-indigo-500/20 transition"
-                >
-                  Replay Audio
-                </button>
               )}
             </div>
-          </section>
+            {voiceSupported && (
+              <label className="flex items-center gap-1.5 text-xs text-muted">
+                Speech language
+                <select
+                  value={speechLang}
+                  onChange={handleSpeechLangChange}
+                  disabled={submitting}
+                  className="h-7 cursor-pointer rounded border border-line-strong bg-surface px-1.5 text-xs text-ink outline-none focus:border-brand"
+                >
+                  {SPEECH_LANGUAGES.map((option) => (
+                    <option key={option.code} value={option.code}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+          </div>
 
-          {/* User Answer Section */}
-          <section className="flex flex-col justify-between rounded-3xl border border-white/10 bg-[#0B0F17]/85 p-6 backdrop-blur-xl shadow-2xl">
-            <div className="space-y-3">
-              <div className="flex items-center gap-2">
-                <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-purple-500/15 text-purple-300">
-                  <Radio size={14} />
-                </span>
-                <span className="text-[11px] font-bold uppercase tracking-widest text-slate-400">
-                  Your Answer
-                </span>
-              </div>
-
-              {/* Central Mic Button */}
-              <div className="flex flex-col items-center justify-center py-2">
-                <div className="relative flex items-center justify-center">
-                  {isRecording && (
-                    <>
-                      <span className="absolute h-20 w-20 animate-ping rounded-full bg-red-500/20" />
-                      <span className="absolute h-16 w-16 animate-pulse rounded-full bg-red-500/10" />
-                    </>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={handleToggleMicWithInterrupt}
-                    disabled={submitting}
-                    className={`relative z-10 flex h-16 w-16 cursor-pointer items-center justify-center rounded-full border shadow-xl transition-all ${
-                      isRecording
-                        ? "border-red-400 bg-red-600 text-white hover:bg-red-500"
-                        : "border-white/10 bg-gradient-to-br from-indigo-500 to-purple-600 text-white hover:brightness-110"
-                    }`}
-                  >
-                    {isRecording ? <MicOff size={22} /> : <Mic size={22} />}
-                  </button>
-                </div>
-
-                <p className="mt-2 text-center text-xs font-medium text-slate-400">
-                  {isRecording
-                    ? "Listening... tap to stop"
-                    : "Tap mic to answer or interrupt AI"}
-                </p>
-              </div>
+          <div className="mt-3 flex flex-col gap-4 sm:flex-row sm:items-start">
+            <div className="flex shrink-0 flex-col items-center gap-2 sm:w-32">
+              <button
+                type="button"
+                onClick={handleToggleMicWithInterrupt}
+                disabled={submitting || !voiceSupported}
+                aria-label={isRecording ? "Stop voice input" : "Start voice input"}
+                className={`flex h-14 w-14 cursor-pointer items-center justify-center rounded-full border-2 transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                  isRecording
+                    ? "border-bad bg-bad text-white hover:bg-bad/90"
+                    : "border-brand bg-surface text-brand hover:bg-brand-tint"
+                }`}
+              >
+                {isRecording ? <MicOff size={22} /> : <Mic size={22} />}
+              </button>
+              <span className={`text-center text-xs ${isRecording ? "font-medium text-bad" : "text-muted"}`}>
+                {!voiceSupported ? "Voice not available" : isRecording ? "Recording · tap to stop" : "Tap to speak"}
+              </span>
             </div>
 
-            {/* Answer Textarea and Submit */}
-            <div className="mt-2 space-y-3">
+            <div className="flex-1 space-y-3">
               <textarea
                 value={transcript}
                 onChange={handleTextareaChange}
-                placeholder="Type your answer here or speak using the mic above..."
-                className="h-20 w-full resize-none rounded-xl border border-white/10 bg-slate-950/60 p-3.5 text-xs sm:text-sm leading-relaxed text-slate-200 outline-none placeholder:text-slate-600 focus:border-indigo-500 transition"
+                readOnly={isRecording}
+                autoFocus={!voiceSupported}
+                aria-label="Your answer"
+                placeholder={isRecording ? "Listening… your words appear here." : "Speak using the microphone, or type your answer."}
+                className={`${textareaClass} h-36 resize-y leading-relaxed ${isRecording ? "bg-subtle" : ""}`}
               />
-
-              <button
-                type="button"
-                onClick={handleSubmitVoiceAnswer}
-                disabled={submitting || !transcript.trim() || isRecording}
-                className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 py-3 text-xs font-bold uppercase tracking-wider text-white shadow-lg shadow-purple-950/40 disabled:cursor-not-allowed disabled:opacity-40 transition"
-              >
-                {submitting ? (
-                  <div className="flex items-center gap-2">
-                    <DotWaveSpinner />
-                    <span>Evaluating...</span>
+              {countdown && (
+                <div role="status" className="rounded-lg border border-accent/30 bg-accent-tint px-3.5 py-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[13px] font-medium text-ink">
+                      Sending your answer in {countdownSecondsLeft(countdown.endsAt, countdownNow)}s…
+                    </span>
+                    <div className="flex gap-2">
+                      <Button variant="secondary" size="sm" onClick={keepTalking}>
+                        Keep talking
+                      </Button>
+                      <Button variant="accent" size="sm" onClick={() => sendNowRef.current()}>
+                        Send now
+                      </Button>
+                    </div>
                   </div>
-                ) : (
-                  <>
-                    Submit Answer
-                    <ArrowRight size={14} />
-                  </>
-                )}
-              </button>
+                  <div className="mt-2 h-1 overflow-hidden rounded-full bg-surface">
+                    <div
+                      className="h-full rounded-full bg-accent transition-[width] duration-200 ease-linear"
+                      style={{ width: `${Math.max(0, Math.min(100, ((countdown.endsAt - countdownNow) / LIVE_RULES.countdownMs) * 100))}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+              {!voiceSupported && (
+                <p className="text-xs text-warn">
+                  Voice input isn&apos;t available in this browser (use Chrome or Edge), so live conversation is off. You can type your answer and press Submit.
+                </p>
+              )}
+              <div className="flex flex-col-reverse items-stretch justify-between gap-2 sm:flex-row sm:items-center">
+                <span className="text-xs text-muted">
+                  {liveMode && voiceSupported
+                    ? "Live conversation: just pause when you are done and your answer is sent."
+                    : isRecording && transcript.trim()
+                      ? "Stop the microphone to review and submit."
+                      : "Your draft is saved on this device until you submit."}
+                </span>
+                <Button onClick={handleSubmitVoiceAnswer} disabled={submitting || !transcript.trim() || isRecording}>
+                  {submitting ? (
+                    <>
+                      <DotWaveSpinner /> Submitting…
+                    </>
+                  ) : (
+                    <>
+                      Submit answer <ArrowRight size={15} />
+                    </>
+                  )}
+                </Button>
+              </div>
             </div>
-          </section>
-        </main>
+          </div>
+        </section>
 
-        {/* Footer */}
-        <footer className="w-full border-t border-white/5 pt-3 text-center">
-          <p className="flex items-center justify-center gap-1.5 text-[11px] text-slate-600">
-            <ShieldCheck size={13} className="text-emerald-500/70" />
-            Barge-in active · clicking mic or typing immediately silences AI speech.
-          </p>
-        </footer>
-      </div>
+        <p className="text-center text-xs text-muted">
+          There is no time limit. Tapping the microphone or typing stops the question audio immediately.
+        </p>
+      </main>
     </div>
   );
 }

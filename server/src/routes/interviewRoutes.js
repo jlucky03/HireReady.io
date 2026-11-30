@@ -7,6 +7,7 @@ import {
   getInterviewAnalytics,
   retryInterviewEvaluation,
   abandonInterview,
+  getInterviewSessionState,
 } from "../controllers/interviewController.js";
 import { protect } from "../middleware/authMiddleware.js";
 import { redisRateLimiter } from "../middleware/rateLimiter.js";
@@ -35,12 +36,25 @@ router.post(
 );
 
 // POST /api/interviews/submit — Submit answer, receive next Q or evaluation trigger
-router.post("/submit", protect, validate(submitAnswerSchema), submitAnswer);
+// Each submit can trigger an AI call, so it is rate limited per user.
+router.post(
+  "/submit",
+  protect,
+  redisRateLimiter({
+    keyPrefix: "submit",
+    limit: 60,
+    windowSeconds: 60 * 60,
+    message: "Too many answers submitted. Please wait a while and try again.",
+  }),
+  validate(submitAnswerSchema),
+  submitAnswer
+);
 
 // ── Analytics & History ──
 router.get("/analytics", protect, getInterviewAnalytics);
 router.get("/history", protect, getInterviewHistory);
 router.post("/:id/retry-evaluation", protect, retryInterviewEvaluation);
+router.get("/:id/state", protect, getInterviewSessionState);
 router.get("/:id", protect, getInterviewById);
 router.patch("/:id/abandon", protect, abandonInterview);
 

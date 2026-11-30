@@ -1,4 +1,12 @@
 {
+  "name": "hireready",
+  "private": true,
+  "scripts": {
+    "test": "npm --prefix server test && npm --prefix client test",
+    "test:integration": "npm --prefix server run test:integration",
+    "test:all": "npm test && npm run test:integration && npm --prefix client run lint && npm --prefix client run build",
+    "lint": "npm --prefix client run lint"
+  },
   "dependencies": {
     "zod": "^4.4.3"
   }

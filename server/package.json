@@ -6,7 +6,13 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "nodemon src/server.js",
-    "worker": "node src/workers/evaluationWorker.js"
+    "worker": "node src/workers/evaluationWorker.js",
+    "test": "node --test test/interviewLifecycle.test.js test/security.test.js test/aiUsage.test.js test/evaluationScoring.test.js test/skillMemory.test.js test/recommendations.test.js test/adaptiveEngine.test.js test/interviewModes.test.js test/learningLoop.test.js test/interviewerPrompt.test.js test/questionHistory.test.js",
+    "test:integration": "node test/integration/runAll.mjs",
+    "ai:report": "node scripts/aiUsageReport.js",
+    "learning:report": "node scripts/learningLoopReport.js",
+    "test:coverage": "node --test --experimental-test-coverage --test-coverage-include=src/** test/interviewLifecycle.test.js test/security.test.js test/aiUsage.test.js test/evaluationScoring.test.js test/skillMemory.test.js test/recommendations.test.js test/adaptiveEngine.test.js test/interviewModes.test.js test/learningLoop.test.js test/interviewerPrompt.test.js test/questionHistory.test.js",
+    "test:all": "npm test && npm run test:integration"
   },
   "dependencies": {
     "amqplib": "^2.0.1",

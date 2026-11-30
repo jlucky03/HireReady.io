@@ -22,8 +22,11 @@ export const protect = async (req, res, next) => {
     // Verify token with Firebase Admin SDK
     let decodedToken;
     try {
-      // Opt-in local unauth: allow a special dev token when explicitly enabled.
-      const allowLocal = process.env.ALLOW_LOCAL_UNAUTH === 'true' && process.env.NODE_ENV !== 'production';
+      // Opt-in local unauth: requires BOTH an explicit development environment
+      // and explicit opt-in. Unset/production/any other NODE_ENV fails closed.
+      const allowLocal =
+        process.env.NODE_ENV === 'development' &&
+        process.env.ALLOW_LOCAL_UNAUTH === 'true';
       if (allowLocal && token === 'dev-test-token-12345') {
         const devEmail = process.env.DEV_TEST_USER_EMAIL || null;
         let devUser = null;

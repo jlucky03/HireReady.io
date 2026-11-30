@@ -8,8 +8,9 @@ export const redisRateLimiter = ({
 }) => {
   return async (req, res, next) => {
     try {
-      // ── Graceful bypass when Redis is offline or closed ──
-      if (!redisClient?.isOpen) {
+      // ── Graceful bypass when Redis is not ready (offline or reconnecting) ──
+      // isReady (not isOpen): while reconnecting the socket is "open" but commands would fail.
+      if (!redisClient?.isReady) {
         console.warn(
           `⚠️ Redis offline — rate limiter bypassed for [${keyPrefix}]`
         );

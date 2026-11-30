@@ -4,8 +4,13 @@ import User from "../src/models/User.js";
 
 dotenv.config();
 
-const targetEmail = process.argv[2] || "sanodiyalucky@gmail.com";
+const targetEmail = process.argv[2];
 const MONGO_URI = process.env.MONGO_URI || "mongodb://localhost:27017/HireReady";
+
+if (!targetEmail) {
+  console.error("Usage: node scripts/makeAdmin.js <email>");
+  process.exit(1);
+}
 
 async function makeAdmin() {
   try {
@@ -16,7 +21,7 @@ async function makeAdmin() {
 
     if (!user) {
       console.log(`❌ User with email "${targetEmail}" not found in database.`);
-      console.log(`Note: The user will automatically receive the admin role upon their first login because ADMIN_EMAILS includes this address.`);
+      console.log(`Note: ask the user to sign in once, then run this script again. (Addresses listed in the ADMIN_EMAILS environment variable become admin on sign-in if their email is verified.)`);
       process.exit(0);
     }
 

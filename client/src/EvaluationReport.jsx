@@ -1,104 +1,97 @@
 import { useEffect, useState } from "react";
-import {
-  Award,
-  MessageSquare,
-  BookOpen,
-  ChevronLeft,
-  ShieldCheck,
-  Download,
-  Loader2,
-  AlertTriangle,
-  RotateCcw,
-} from "lucide-react";
-import { apiUrl } from "./config/api";
+import { AlertTriangle, CheckCircle2, ChevronLeft, Download, Loader2, RotateCcw } from "lucide-react";
+import { authFetch } from "./config/api";
+import QuestionEvaluationCard from "./components/QuestionEvaluationCard";
+import { Button, Notice, PageHeader, ScoreBar } from "./components/ui";
+import { scoreTone } from "./components/uiStyles";
+import { decisionForQuestion } from "./utils/interviewConversation";
+
+const RUBRIC_LABELS = [
+  ["correctness", "Correctness"],
+  ["understanding", "Understanding"],
+  ["completeness", "Completeness"],
+  ["reasoning", "Reasoning"],
+  ["practical", "Practical use"],
+];
+
+const POLL_INTERVAL_MS = 3000;
+// Longer than the server's 3-minute stale-evaluation limit, so the server
+// (not the browser) decides when an evaluation has failed.
+const MAX_POLL_WAIT_MS = 4 * 60 * 1000;
+
 
 export default function EvaluationReport({ report, interview, onClose, onBack }) {
   const initialData = report || interview;
   const [liveReport, setLiveReport] = useState(initialData);
   const [retrying, setRetrying] = useState(false);
+  const [retryError, setRetryError] = useState("");
+  const [pollState, setPollState] = useState("polling"); // polling | timeout | auth
+  const [pollRound, setPollRound] = useState(0);
 
   const handleExit = onClose || onBack;
 
-  useEffect(() => {
-    if (initialData) {
-      setLiveReport(initialData);
-    }
-  }, [initialData]);
+  // When a different report is passed in, show it. (Adjusting state during render is
+  // React's recommended alternative to copying props into state inside an effect.)
+  const [shownInitial, setShownInitial] = useState(initialData);
+  if (initialData !== shownInitial) {
+    setShownInitial(initialData);
+    if (initialData) setLiveReport(initialData);
+  }
 
+  // Poll every few seconds while the server says "evaluating". The browser never
+  // invents a "failed" result: the server marks stuck evaluations as failed.
   useEffect(() => {
     if (!liveReport?._id || liveReport.status !== "evaluating") return;
 
-    let isCancelled = false;
-    const START_TIME = Date.now();
-    const TOTAL_TIMEOUT_MS = 30000;
+    let cancelled = false;
+    let timer = null;
+    const startedAt = Date.now();
 
-    let attempt = 0;
-    const MAX_POLL_FAILURES = 5;
-    let consecutiveFails = 0;
-
-    const pollReport = async () => {
-      if (isCancelled) return;
-
-      if (Date.now() - START_TIME >= TOTAL_TIMEOUT_MS) {
-        setLiveReport((prev) => ({
-          ...prev,
-          status: "failed",
-          overallFeedback: "Evaluation generation timed out. Please retry.",
-        }));
+    const poll = async () => {
+      if (cancelled) return;
+      if (Date.now() - startedAt >= MAX_POLL_WAIT_MS) {
+        setPollState("timeout");
         return;
       }
 
       try {
-        let token = localStorage.getItem("token");
-        if (!token || token === "null" || token === "undefined") {
-          token = "dev-test-token-12345";
-        }
-
-        const res = await fetch(apiUrl(`/api/interviews/${liveReport._id}`), {
-          headers: { Authorization: `Bearer ${token}` },
+        const res = await authFetch(`/api/interviews/${liveReport._id}`, {
         });
+        if (cancelled) return;
 
         if (res.status === 401) {
-          console.warn("Polling stopped: authentication expired.");
+          setPollState("auth");
           return;
         }
 
-        const data = await res.json();
-
-        if (res.ok && (data.status === "completed" || data.status === "failed")) {
-          setLiveReport(data.interviewData || data.interview || data);
-          return;
+        if (res.ok) {
+          const data = await res.json();
+          if (cancelled) return;
+          if (data.status !== "evaluating") {
+            setLiveReport(data);
+            return;
+          }
         }
-
-        consecutiveFails = 0;
       } catch (err) {
-        consecutiveFails++;
-        console.error(`Poll attempt failed (${consecutiveFails}/${MAX_POLL_FAILURES}):`, err.message);
-
-        if (consecutiveFails >= MAX_POLL_FAILURES) {
-          setLiveReport((prev) => ({
-            ...prev,
-            status: "failed",
-            overallFeedback: "Evaluation polling encountered repeated errors. Please retry.",
-          }));
-          return;
-        }
+        // Temporary network problem: keep polling until the time limit.
+        console.warn("Report status check failed, retrying:", err.message);
       }
 
-      attempt += 1;
-      const nextDelay = Math.min(2000 * Math.pow(2, attempt), 16000);
-
-      setTimeout(() => {
-        if (!isCancelled) pollReport();
-      }, nextDelay);
+      if (!cancelled) timer = setTimeout(poll, POLL_INTERVAL_MS);
     };
 
-    pollReport();
+    poll();
 
     return () => {
-      isCancelled = true;
+      cancelled = true;
+      clearTimeout(timer);
     };
-  }, [liveReport?._id, liveReport?.status]);
+  }, [liveReport?._id, liveReport?.status, pollRound]);
+
+  const checkAgain = () => {
+    setPollState("polling");
+    setPollRound((round) => round + 1);
+  };
 
   if (!liveReport) return null;
 
@@ -107,38 +100,36 @@ export default function EvaluationReport({ report, interview, onClose, onBack })
   };
 
   const handleRetryEvaluation = async () => {
+    setRetrying(true);
+    setRetryError("");
+
     try {
-      setRetrying(true);
-
-      let token = localStorage.getItem("token");
-      if (!token || token === "null" || token === "undefined") {
-        token = "dev-test-token-12345";
-      }
-
-      const res = await fetch(
-        apiUrl(`/api/interviews/${liveReport._id}/retry-evaluation`),
+      const res = await authFetch(`/api/interviews/${liveReport._id}/retry-evaluation`,
         {
           method: "POST",
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
         }
       );
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
 
       if (!res.ok) {
         throw new Error(data.message || "Failed to retry evaluation.");
       }
 
+      if (data.status === "completed" && data.interviewData) {
+        setLiveReport(data.interviewData);
+        return;
+      }
+
+      setPollState("polling");
       setLiveReport({
         ...liveReport,
         status: "evaluating",
         isFinished: false,
-        overallFeedback: "Evaluation retry is queued. Your report is being regenerated.",
+        overallFeedback: "Evaluation retry is in progress. Your report is being regenerated.",
       });
     } catch (err) {
-      alert(err.message || "Failed to retry evaluation.");
+      setRetryError(err.message || "Failed to retry evaluation.");
     } finally {
       setRetrying(false);
     }
@@ -152,28 +143,41 @@ export default function EvaluationReport({ report, interview, onClose, onBack })
 
   if (liveReport.status === "evaluating") {
     return (
-      <div className="min-h-screen bg-[#0B0F19] text-gray-100 flex items-center justify-center p-6">
-        <div className="bg-[#151D30] border border-gray-800 rounded-2xl p-8 max-w-xl w-full text-center shadow-2xl">
-          <Loader2 className="animate-spin mx-auto text-purple-400 mb-4" size={42} />
-
-          <h1 className="text-2xl font-black text-white">Generating Evaluation Report</h1>
-
-          <p className="text-sm text-gray-400 mt-3 leading-relaxed">
-            Your interview has been submitted successfully. Processing your AI evaluation in the background.
-          </p>
-
-          <div className="mt-6 bg-[#0B0F19] border border-gray-800 rounded-xl p-4 text-left text-xs text-gray-400 space-y-1">
-            <p>✔ Interview answers received</p>
-            <p>✔ Evaluation job queued</p>
-            <p>⚡ Generating AI scoring metrics...</p>
+      <div className="flex min-h-screen items-center justify-center bg-canvas p-6 text-ink">
+        <div className="w-full max-w-md rounded-lg border border-line bg-surface p-6">
+          <div className="flex items-center gap-3">
+            <Loader2 className="animate-spin text-brand" size={22} />
+            <h1 className="text-lg font-semibold text-ink">Preparing your report</h1>
           </div>
+          <p className="mt-3 text-sm text-ink-2">
+            Your answers are saved. Each answer is being scored against the rubric; this usually takes under a minute.
+          </p>
+          <ol className="mt-4 space-y-1.5 text-[13px] text-ink-2">
+            <li className="flex items-center gap-2">
+              <CheckCircle2 size={15} className="text-good" /> Answers received
+            </li>
+            <li className="flex items-center gap-2">
+              <Loader2 size={15} className="animate-spin text-brand" /> Scoring each answer
+            </li>
+          </ol>
 
-          <button
-            onClick={handleExit}
-            className="mt-6 text-xs font-bold uppercase tracking-wider text-gray-400 hover:text-white cursor-pointer"
-          >
-            Return to Dashboard
-          </button>
+          {pollState === "timeout" && (
+            <Notice tone="warn" className="mt-4">
+              <p>This is taking longer than usual. Your answers are saved.</p>
+              <Button variant="secondary" size="sm" onClick={checkAgain} className="mt-2">
+                Check again
+              </Button>
+            </Notice>
+          )}
+          {pollState === "auth" && (
+            <Notice tone="bad" className="mt-4">
+              Your session has expired. Please sign in again to see your report.
+            </Notice>
+          )}
+
+          <Button variant="ghost" size="sm" onClick={handleExit} className="mt-5 -ml-2">
+            <ChevronLeft size={15} /> Back to dashboard
+          </Button>
         </div>
       </div>
     );
@@ -181,50 +185,40 @@ export default function EvaluationReport({ report, interview, onClose, onBack })
 
   if (liveReport.status === "failed") {
     return (
-      <div className="min-h-screen bg-[#0B0F19] text-gray-100 flex items-center justify-center p-6">
-        <div className="w-full max-w-xl rounded-3xl border border-red-500/20 bg-[#151D30]/90 p-8 text-center shadow-2xl">
-          <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl border border-red-500/30 bg-red-500/10 text-red-400">
-            <AlertTriangle size={34} />
+      <div className="flex min-h-screen items-center justify-center bg-canvas p-6 text-ink">
+        <div className="w-full max-w-md rounded-lg border border-line bg-surface p-6">
+          <div className="flex items-center gap-2.5">
+            <AlertTriangle size={20} className="text-bad" />
+            <h1 className="text-lg font-semibold text-ink">The report could not be generated</h1>
           </div>
-
-          <h1 className="mt-6 text-2xl font-black text-white">Evaluation Failed</h1>
-
-          <p className="mt-3 text-sm leading-relaxed text-gray-400">
-            Your interview answers were recorded, but evaluation encountered an issue. You can retry safely.
+          <p className="mt-3 text-sm text-ink-2">
+            Your answers are saved, but scoring failed. Retrying is safe and won&apos;t use extra credits.
           </p>
-
           {liveReport.overallFeedback && (
-            <div className="mt-4 rounded-2xl border border-white/10 bg-[#0B0F19] p-4 text-left text-xs text-gray-400">
-              <p className="font-bold uppercase tracking-wider text-gray-500 mb-2">System Message</p>
-              <p>{parseString(liveReport.overallFeedback)}</p>
+            <div className="mt-4 rounded-md border border-line bg-subtle p-3 text-[13px] text-ink-2">
+              {parseString(liveReport.overallFeedback)}
             </div>
           )}
-
-          <div className="mt-7 flex flex-col gap-3 sm:flex-row sm:justify-center">
-            <button
-              onClick={handleRetryEvaluation}
-              disabled={retrying}
-              className="flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-purple-600 to-indigo-600 px-5 py-3 text-xs font-bold uppercase tracking-wider text-white shadow-lg transition-all hover:opacity-90 disabled:opacity-60 cursor-pointer"
-            >
+          {retryError && (
+            <p role="alert" className="mt-3 text-[13px] text-bad">
+              {retryError}
+            </p>
+          )}
+          <div className="mt-5 flex flex-col gap-2 sm:flex-row">
+            <Button onClick={handleRetryEvaluation} disabled={retrying}>
               {retrying ? (
                 <>
-                  <Loader2 size={15} className="animate-spin" />
-                  Retrying...
+                  <Loader2 size={15} className="animate-spin" /> Retrying…
                 </>
               ) : (
                 <>
-                  <RotateCcw size={15} />
-                  Retry Evaluation
+                  <RotateCcw size={15} /> Retry scoring
                 </>
               )}
-            </button>
-
-            <button
-              onClick={handleExit}
-              className="rounded-2xl border border-white/10 bg-white/5 px-5 py-3 text-xs font-bold uppercase tracking-wider text-gray-300 transition-all hover:bg-white/10 hover:text-white cursor-pointer"
-            >
-              Back to Dashboard
-            </button>
+            </Button>
+            <Button variant="secondary" onClick={handleExit}>
+              Back to dashboard
+            </Button>
           </div>
         </div>
       </div>
@@ -234,149 +228,118 @@ export default function EvaluationReport({ report, interview, onClose, onBack })
   const strengthsList = Array.isArray(liveReport.strengths) ? liveReport.strengths : [];
   const weaknessesList = Array.isArray(liveReport.weaknesses) ? liveReport.weaknesses : [];
   const suggestionsList = Array.isArray(liveReport.suggestions) ? liveReport.suggestions : [];
+  const score = liveReport.score ?? 0;
+  const tone = scoreTone(liveReport.score);
+  const toneText = { good: "text-good", warn: "text-warn", bad: "text-bad", neutral: "text-ink" }[tone];
+  const sessionTitle = liveReport.topic?.startsWith?.("RESUME_DATA_STREAM:") ? "Resume interview" : liveReport.topic;
+  const dateLabel = liveReport.createdAt
+    ? new Date(liveReport.createdAt).toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" })
+    : "";
 
   return (
-    <div className="min-h-screen bg-[#0B0F19] text-gray-100 p-6 md:p-12 overflow-y-auto font-sans print:bg-white print:text-black print:p-0">
-      <div className="max-w-4xl mx-auto space-y-8 print:space-y-6">
-        <div className="flex justify-between items-center border-b border-gray-800 pb-4 select-none print:hidden">
-          <button
-            onClick={handleExit}
-            className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-gray-400 hover:text-white transition-colors cursor-pointer"
-          >
-            <ChevronLeft size={16} /> Return to Dashboard
-          </button>
+    <div className="min-h-screen bg-canvas text-ink print:bg-white">
+      <PageHeader
+        className="print:hidden"
+        title="Interview report"
+        onBack={handleExit}
+        backLabel="Back"
+        actions={
+          <Button variant="secondary" size="sm" onClick={handleDownloadPDF}>
+            <Download size={14} /> Save as PDF
+          </Button>
+        }
+      />
 
-          <div className="flex items-center gap-2">
-            <button
-              onClick={handleDownloadPDF}
-              className="flex items-center gap-1.5 bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold uppercase tracking-wider px-4 py-2 rounded-xl transition-all shadow-md cursor-pointer"
-            >
-              <Download size={14} /> Download Report PDF
-            </button>
-
-            <div className="flex items-center gap-1.5 text-xs font-mono tracking-widest text-emerald-400 uppercase bg-emerald-500/10 border border-emerald-500/20 px-3 py-1.5 rounded-xl">
-              <ShieldCheck size={14} /> Audit Completed
+      <main className="mx-auto max-w-5xl space-y-5 px-4 py-8 sm:px-6 print:max-w-none print:p-0">
+        {/* Summary */}
+        <section className="rounded-xl border border-line bg-surface p-6 shadow-card sm:p-7 print:border-gray-300 print:shadow-none">
+          <div className="flex flex-col gap-5 sm:flex-row sm:items-start">
+            <div className="shrink-0 sm:w-36">
+              <span className="block text-[13px] text-muted">Overall score</span>
+              <span className={`tabular font-display text-5xl font-semibold ${toneText}`}>
+                {score}
+                <span className="text-lg font-normal text-muted">/100</span>
+              </span>
+            </div>
+            <div className="min-w-0 flex-1">
+              <h1 className="font-display text-2xl font-semibold text-ink">{sessionTitle || "Interview"}</h1>
+              <p className="mt-0.5 text-[13px] text-muted">
+                {[
+                  dateLabel,
+                  liveReport.difficulty && `${liveReport.difficulty.charAt(0).toUpperCase()}${liveReport.difficulty.slice(1)} level`,
+                  liveReport.questions?.length && `${liveReport.questions.length} questions`,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </p>
+              <p className="mt-3 text-sm leading-relaxed text-ink-2">
+                {parseString(liveReport.overallFeedback) || "No summary available."}
+              </p>
+              {liveReport.evaluationVersion && (
+                <p className="mt-2 text-xs text-muted">The overall score is the average of the question scores below.</p>
+              )}
             </div>
           </div>
+
+          {liveReport.rubricAverages && (
+            <div className="mt-6 border-t border-line pt-5">
+              <h2 className="text-sm font-semibold text-ink">
+                Average by dimension <span className="font-normal text-muted">(0–4)</span>
+              </h2>
+              <dl className="mt-3 grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-5">
+                {RUBRIC_LABELS.map(([key, label]) => {
+                  const value = Number(liveReport.rubricAverages[key]) || 0;
+                  return (
+                    <div key={key} className="space-y-1">
+                      <div className="flex justify-between text-[13px]">
+                        <dt className="text-ink-2">{label}</dt>
+                        <dd className="tabular font-medium text-ink">{value}</dd>
+                      </div>
+                      <ScoreBar value={(value / 4) * 100} />
+                    </div>
+                  );
+                })}
+              </dl>
+            </div>
+          )}
+        </section>
+
+        {/* Strengths / weaknesses / suggestions */}
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+          {[
+            ["What went well", strengthsList, "No specific strengths were recorded.", "border-t-good"],
+            ["What to work on", weaknessesList, "No specific weaknesses were recorded.", "border-t-bad"],
+            ["Next steps", suggestionsList, "No suggestions were recorded.", "border-t-accent"],
+          ].map(([title, items, empty, accent]) => (
+            <section key={title} className={`rounded-xl border border-line border-t-[3px] ${accent} bg-surface p-5 shadow-card print:break-inside-avoid`}>
+              <h2 className="text-sm font-semibold text-ink">{title}</h2>
+              {items.length > 0 ? (
+                <ul className="mt-2 list-disc space-y-1.5 pl-4 text-[13px] leading-relaxed text-ink-2">
+                  {items.map((x, i) => (
+                    <li key={i}>{parseString(x)}</li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-2 text-[13px] text-muted">{empty}</p>
+              )}
+            </section>
+          ))}
         </div>
 
-        <div className="bg-[#151D30]/80 border border-gray-800 rounded-2xl p-6 md:p-8 flex flex-col md:flex-row items-center gap-8 relative overflow-hidden shadow-2xl print:bg-gray-100 print:border-gray-300 print:text-black">
-          <div className="text-center bg-[#0B0F19] border border-gray-800 px-8 py-6 rounded-2xl shrink-0 shadow-inner select-none print:bg-white print:border-gray-300">
-            <span className="block text-[10px] uppercase font-black tracking-widest text-gray-500 print:text-gray-600">
-              Evaluation Grade
-            </span>
-            <span className="text-5xl font-black text-purple-400 tracking-tight print:text-purple-700">
-              {liveReport.score ?? 0}%
-            </span>
-          </div>
-
-          <div className="space-y-2 text-center md:text-left">
-            <h2 className="text-xl font-bold text-white uppercase tracking-wide print:text-black">
-              Technical Assessment Synthesis
-            </h2>
-            <p className="text-xs text-gray-400 leading-relaxed max-w-xl select-text print:text-gray-700">
-              {parseString(liveReport.overallFeedback) ||
-                "The multi-round validation loop has evaluated your answers against industry standards."}
-            </p>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div className="bg-[#151D30]/60 border border-gray-800 rounded-2xl p-5">
-            <h3 className="text-xs font-black uppercase text-emerald-400 mb-3">Strengths</h3>
-            {strengthsList.length > 0 ? (
-              <ul className="space-y-2 text-xs text-gray-300">
-                {strengthsList.map((x, i) => (
-                  <li key={i}>• {parseString(x)}</li>
-                ))}
-              </ul>
-            ) : (
-              <p className="text-xs text-gray-500 italic">No specific strengths recorded.</p>
-            )}
-          </div>
-
-          <div className="bg-[#151D30]/60 border border-gray-800 rounded-2xl p-5">
-            <h3 className="text-xs font-black uppercase text-red-400 mb-3">Weaknesses</h3>
-            {weaknessesList.length > 0 ? (
-              <ul className="space-y-2 text-xs text-gray-300">
-                {weaknessesList.map((x, i) => (
-                  <li key={i}>• {parseString(x)}</li>
-                ))}
-              </ul>
-            ) : (
-              <p className="text-xs text-gray-500 italic">No specific weaknesses recorded.</p>
-            )}
-          </div>
-
-          <div className="bg-[#151D30]/60 border border-gray-800 rounded-2xl p-5">
-            <h3 className="text-xs font-black uppercase text-blue-400 mb-3">Suggestions</h3>
-            {suggestionsList.length > 0 ? (
-              <ul className="space-y-2 text-xs text-gray-300">
-                {suggestionsList.map((x, i) => (
-                  <li key={i}>• {parseString(x)}</li>
-                ))}
-              </ul>
-            ) : (
-              <p className="text-xs text-gray-500 italic">No suggestions recorded.</p>
-            )}
-          </div>
-        </div>
-
-        <div className="space-y-6 print:space-y-4">
-          <h3 className="text-xs font-bold uppercase tracking-widest text-gray-500 select-none print:text-black print:text-sm">
-            Round-by-Round Breakdown Matrix
-          </h3>
-
+        {/* Per question */}
+        <section className="space-y-3">
+          <h2 className="pt-3 font-display text-xl font-semibold text-ink">Question by question</h2>
           {Array.isArray(liveReport.questions) &&
             liveReport.questions.map((q, idx) => (
-              <div
+              <QuestionEvaluationCard
                 key={idx}
-                className="bg-[#151D30]/40 border border-gray-800 rounded-2xl p-6 space-y-4 shadow-md"
-              >
-                <div className="flex items-center gap-2 select-none">
-                  <span className="flex items-center justify-center w-5 h-5 bg-purple-600/10 border border-purple-500/20 text-purple-400 rounded-md text-[10px] font-mono font-bold">
-                    0{idx + 1}
-                  </span>
-                  <span className="text-xs font-mono text-gray-300 font-bold">
-                    {parseString(q.question || q.questionText)}
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
-                  <div className="bg-[#0B0F19]/60 border border-gray-800/60 p-4 rounded-xl space-y-2">
-                    <span className="text-[9px] uppercase font-bold tracking-wider text-gray-500 flex items-center gap-1 select-none">
-                      <MessageSquare size={11} /> Your Speech Transcript
-                    </span>
-                    <p className="text-xs text-gray-300 leading-relaxed font-mono italic">
-                      "{parseString(q.answer) || "No answer recorded."}"
-                    </p>
-                  </div>
-
-                  <div className="bg-purple-950/10 border border-purple-900/20 p-4 rounded-xl space-y-2">
-                    <span className="text-[9px] uppercase font-bold tracking-wider text-purple-400 flex items-center gap-1 select-none">
-                      <BookOpen size={11} /> Ideal Expert Response Solution
-                    </span>
-                    <p className="text-xs text-purple-200/90 leading-relaxed">
-                      {parseString(q.idealAnswer) || "Focus on clear architecture and tradeoff details."}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="bg-[#0B0F19] border border-gray-800 p-3.5 rounded-xl flex gap-2.5 items-start">
-                  <Award size={14} className="text-amber-500 shrink-0 mt-0.5 select-none" />
-                  <div className="space-y-0.5">
-                    <span className="block text-[9px] uppercase font-bold tracking-wider text-amber-500 select-none">
-                      Target Correction Metrics
-                    </span>
-                    <p className="text-xs text-gray-400 leading-relaxed">
-                      {parseString(q.feedback) || "Good technical coverage."}
-                    </p>
-                  </div>
-                </div>
-              </div>
+                question={q}
+                index={idx}
+                decision={decisionForQuestion(liveReport.adaptiveDecisions, idx)}
+              />
             ))}
-        </div>
-      </div>
+        </section>
+      </main>
     </div>
   );
 }
